@@ -1,0 +1,6 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>Search results for "{{ q }}"</h1>
+{% for l in leads %}<p>Lead: <a href="{% url 'lead_detail' l.pk %}">{{ l.name }}</a> ({{ l.email }})</p>{% endfor %}
+{% for a in accounts %}<p>Customer: <a href="{% url 'customer_detail' a.pk %}">{{ a.name }}</a></p>{% endfor %}
+{% for d in deals %}<p>Deal: {{ d.title }} — {{ d.stage }}</p>{% endfor %}
+{% for t in tickets %}<p>Ticket: {{ t.title }} — {{ t.status }}</p>{% endfor %}
+{% if not leads and not accounts and not deals and not tickets %}<p class="muted">Nothing found.</p>{% endif %}{% endblock %}

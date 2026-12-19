@@ -1,0 +1,1 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>{{ title }}</h1><form method="post" enctype="multipart/form-data" class="card form">{% csrf_token %}{{ form.as_p }}<button class="btn primary">Save</button> <a class="btn ghost" href="javascript:history.back()">Cancel</a></form>{% endblock %}

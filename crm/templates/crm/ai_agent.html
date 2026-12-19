@@ -1,0 +1,6 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>🤖 Nexora AI <small class="muted">— your CRM agent</small></h1>
+<p class="muted">{% if llm_configured %}Enhanced answers are ON (OpenAI key configured — replies are labelled).{% else %}Local engine — pure Python, reads and writes your live CRM. Enhanced OpenAI answers are OFF (no OPENAI_API_KEY set); the agent says so and never fakes an LLM reply.{% endif %}</p>
+<div class="card"><h3>Try: "daily briefing" · "pipeline value" · "create lead Priya Sharma priya@example.com 9876543210" · "create task Call Rahul tomorrow" · "show top leads" · "summarise customer Acme" · "draft email to Acme about pricing"</h3>
+<div class="chat">{% for m in messages_list %}<p><b>{% if m.role == 'agent' %}🤖 Nexora AI{% else %}You{% endif %}:</b> {{ m.text|linebreaksbr }}</p>{% empty %}<p class="muted">No messages yet — ask me anything about your CRM.</p>{% endfor %}</div>
+<form method="post">{% csrf_token %}<input class="input" name="message" placeholder="Ask Nexora AI…" autofocus><button class="btn primary">Send</button></form></div>
+<p class="muted">Agent history is per-user and tenant-isolated — other workspaces cannot see your chats.</p>{% endblock %}

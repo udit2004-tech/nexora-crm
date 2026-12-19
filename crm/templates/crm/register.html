@@ -1,0 +1,1 @@
+{% extends 'crm/base.html' %}{% block content %}<div class="auth"><h2>Create your workspace</h2><form method="post">{% csrf_token %}{{ form.as_p }}<button class="btn primary">Create workspace</button></form></div>{% endblock %}

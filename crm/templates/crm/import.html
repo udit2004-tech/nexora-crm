@@ -1,0 +1,1 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>{{ title }}</h1><form method="post" enctype="multipart/form-data" class="card form">{% csrf_token %}<input type="file" name="file" accept=".csv" required><button class="btn primary">Import</button></form><p class="muted">Duplicates by email are skipped and reported.</p>{% endblock %}

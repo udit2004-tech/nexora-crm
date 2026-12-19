@@ -1,0 +1,10 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>Executive Dashboard {% if lang == 'hi' %}(डैशबोर्ड){% endif %}</h1>
+{% if insights %}<div class="card"><h3>🤖 Nexora AI insights</h3>{% for i in insights %}<p>• {{ i }}</p>{% endfor %}<p><a class="btn primary" href="{% url 'ai_agent' %}">Ask Nexora AI →</a></p></div>{% endif %}
+{% if checklist %}<div class="card"><h3>✅ Getting started</h3>{% for label, done, url in checklist %}<p>{% if done %}✅{% else %}⬜{% endif %} {{ label }} {% if not done %}<a href="/{{ url }}">— do it →</a>{% endif %}</p>{% endfor %}</div>{% endif %}
+{% if kpis %}<div class="kpis">
+<div class="kpi"><span>Leads</span><b>{{ kpis.leads }}</b></div><div class="kpi"><span>Deals</span><b>{{ kpis.deals }}</b></div><div class="kpi"><span>Revenue (won)</span><b>₹{{ kpis.revenue }}</b></div><div class="kpi"><span>Outstanding</span><b>₹{{ kpis.outstanding }}</b></div><div class="kpi"><span>Open tickets</span><b>{{ kpis.open_tickets }}</b></div><div class="kpi"><span>Conversion</span><b>{{ kpis.conversion }}%</b></div><div class="kpi"><span>Forecast (next mo.)</span><b>₹{{ kpis.forecast }}</b><small>{{ forecast_note }}</small></div></div>
+<div class="grid2"><div class="card"><h3>Revenue by month</h3><canvas id="rev"></canvas></div><div class="card"><h3>Pipeline funnel</h3><ul>{% for k,v in funnel.items %}<li>{{ k }}: <b>{{ v }}</b></li>{% endfor %}</ul></div></div>
+<script>new Chart(document.getElementById('rev'),{type:'bar',data:{labels:{{ monthly_labels|safe }},datasets:[{label:'Revenue',data:{{ monthly_values|safe }} }]}});</script>
+<div class="grid2"><div class="card"><h3>Recent leads</h3>{% for l in recent_leads %}<p><a href="{% url 'lead_detail' l.pk %}">{{ l.name }}</a> — {{ l.status }} ({{ l.score }})</p>{% empty %}<p class="muted">No leads yet.</p>{% endfor %}</div>
+<div class="card"><h3>Due tasks</h3>{% for t in due_tasks %}<p>{{ t.title }} — {{ t.status }} · due {{ t.due_date|default:"—" }}</p>{% empty %}<p class="muted">No tasks.</p>{% endfor %}</div></div>
+{% else %}<p>No workspace yet. <a href="{% url 'register' %}">Create one</a>.</p>{% endif %}{% endblock %}

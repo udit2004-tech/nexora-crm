@@ -1,0 +1,4 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>🔔 Notifications</h1>
+<form method="post" action="{% url 'notifications_read_all' %}">{% csrf_token %}<button class="btn">Mark all as read</button></form>
+{% for n in objects %}<div class="card"><p>{% if not n.read %}<b>● NEW</b> {% endif %}{{ n.message }} <small class="muted">{{ n.created_at }}</small></p>{% if not n.read %}<form method="post" action="{% url 'notification_read' n.pk %}">{% csrf_token %}<button class="btn ghost">Mark read</button></form>{% endif %}</div>
+{% empty %}<p class="muted">No notifications yet. New lead assignments, tickets and workflow alerts will appear here.</p>{% endfor %}{% endblock %}

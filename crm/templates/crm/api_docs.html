@@ -1,0 +1,6 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>API Documentation — v1</h1><div class="card"><p>Base: <code>/api/v1/</code> · Auth: Session or Token (<code>POST /api/v1/token/</code> with username/password) · Pagination: 20/page · All endpoints tenant-scoped.</p>
+<pre>curl -H "Authorization: Token &lt;token&gt;" http://127.0.0.1:8000/api/v1/leads/
+curl -H "Authorization: Token &lt;token&gt;" "http://127.0.0.1:8000/api/v1/deals/?stage=closed_won"
+curl -X POST -H "Authorization: Token &lt;token&gt;" -H "Content-Type: application/json" \
+  -d '{"name":"Priya","email":"priya@example.com","source":"Website"}' http://127.0.0.1:8000/api/v1/leads/</pre>
+<p>Endpoints: leads, customers, contacts, deals, products, orders, invoices, tasks, tickets, campaigns, health.</p></div>{% endblock %}

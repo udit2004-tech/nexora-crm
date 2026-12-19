@@ -1,0 +1,7 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>Quotation {{ q.number }} — {{ q.status }}</h1><div class="card"><p>Customer: {{ q.account }} · Subtotal ₹{{ q.subtotal }} · Discount {{ q.discount_pct }}% · GST {{ q.gst_pct }}% · <b>Total ₹{{ q.total }}</b></p>
+{% for it in q.items.all %}<p>{{ it.product }} x{{ it.qty }} @ ₹{{ it.unit_price }} = ₹{{ it.line_total }}</p>{% empty %}<p class="muted">No items yet.</p>{% endfor %}
+<form method="post">{% csrf_token %}<select name="product" class="input">{% for p in products %}<option value="{{ p.pk }}">{{ p.name }} — ₹{{ p.price }}</option>{% endfor %}</select><input class="input" name="qty" type="number" value="1" min="1"><button class="btn" name="add_item" value="1">Add item</button></form>
+<form method="post">{% csrf_token %}<select name="set_status" class="input"><option value="sent">Sent</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select><button class="btn" name="x" value="1">Update status</button></form>
+<form method="post">{% csrf_token %}<input class="input" name="signed_by" placeholder="Type full name to e-sign"><button class="btn primary" name="sign" value="1">E-sign (typed name + timestamp)</button></form>
+{% if q.signed_by %}<p>Signed by {{ q.signed_by }} at {{ q.signed_at }}</p>{% endif %}
+<p><a class="btn primary" href="{% url 'quotation_pdf' q.pk %}">Download PDF (ReportLab)</a></p></div>{% endblock %}

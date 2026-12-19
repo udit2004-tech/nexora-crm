@@ -1,0 +1,22 @@
+services:
+  web:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      - DATABASE_URL=postgres://nexora:nexora@db:5432/nexora
+      - REDIS_URL=redis://redis:6379/0
+      - DEBUG=False
+      - SECRET_KEY=change-me-in-production
+    depends_on: [db, redis]
+  db:
+    image: postgres:16
+    environment: [POSTGRES_USER=nexora, POSTGRES_PASSWORD=nexora, POSTGRES_DB=nexora]
+    volumes: [pgdata:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+  worker:
+    build: .
+    command: celery -A config worker -l info
+    environment: [CELERY_BROKER_URL=redis://redis:6379/0]
+    depends_on: [redis]
+volumes: {pgdata: {}}

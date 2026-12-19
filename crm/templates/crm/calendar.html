@@ -1,0 +1,1 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>Calendar — tasks by due date</h1>{% for t in tasks %}<p>{{ t.due_date }} — {{ t.title }} ({{ t.status }})</p>{% empty %}<p class="muted">No dated tasks.</p>{% endfor %}{% endblock %}

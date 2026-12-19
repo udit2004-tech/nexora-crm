@@ -1,0 +1,5 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>⚙️ Company Settings &amp; Branding</h1>
+<p class="muted">Your logo, tagline, GSTIN and currency appear on the landing page, invoices and quotations.</p>
+{% if profile.logo %}<p>Current logo: <img src="{{ profile.logo.url }}" alt="Company logo" style="height:48px;background:#0b1220;padding:4px;border-radius:8px"></p>{% else %}<p class="muted">No logo uploaded yet — the NEXORA logo is used by default.</p>{% endif %}
+<div class="card"><form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<button class="btn primary">Save settings</button></form></div>
+<div class="card"><h3>Public lead-capture form</h3><p>Share this link anywhere — visitors become leads in your workspace: <a href="{{ capture_url }}">{{ capture_url }}</a></p><p>Embed on your website:</p><pre>{{ embed }}</pre></div>{% endblock %}

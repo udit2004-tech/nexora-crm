@@ -1,0 +1,7 @@
+{% extends 'crm/base.html' %}{% load static %}{% block content %}<section class="hero"><img src="{% static 'crm/logo.png' %}" alt="NEXORA CRM" style="height:48px">
+<h1>Contact {{ tenant.name }}</h1><p class="sub">{% if branding %}{{ branding.tagline }}{% else %}Tell us what you need — we will get back to you.{% endif %}</p>
+{% if success %}<div class="card"><h3>✅ Thank you!</h3><p>Your message was received by {{ tenant.name }}. We will contact you soon.</p></div>
+{% elif duplicate %}<div class="card"><p><b>Already received:</b> a lead with that email already exists for {{ tenant.name }}.</p></div>
+{% endif %}
+<div class="card"><form method="post">{% csrf_token %}{{ form.as_p }}<button class="btn primary">Send message</button></form></div>
+<p class="muted">Powered by NEXORA CRM — free lead capture for {{ tenant.name }}.</p></section>{% endblock %}

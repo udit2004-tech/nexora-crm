@@ -1,0 +1,36 @@
+# NEXORA CRM — Render free-tier deployment.
+# IMPORTANT: this file does NOT seed demo data. The live DB starts empty;
+# create your own workspace via Register (public signup) after deploy.
+# Free Web Service sleeps after ~15 min idle (wakes in 30-60s on first visit).
+services:
+  - type: web
+    name: nexora-crm
+    env: python
+    region: singapore
+    plan: free
+    buildCommand: "pip install -r requirements.txt && python manage.py collectstatic --noinput"
+    startCommand: "gunicorn config.wsgi:application --bind 0.0.0.0:$PORT"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      - key: RENDER
+        value: "true"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nexora-db
+          property: connectionString
+      - key: ALLOWED_HOSTS
+        value: ".onrender.com,localhost,127.0.0.1"
+      - key: CSRF_TRUSTED_ORIGINS
+        value: "https://*.onrender.com"
+      # Optional: OPENAI_API_KEY enables Nexora AI "enhanced" answers; leave unset for the local engine.
+      # - key: OPENAI_API_KEY
+      #   sync: false
+databases:
+  - name: nexora-db
+    plan: free
+    region: singapore
+    # Render free PostgreSQL: verify its current expiry/retention on Render's docs
+    # before relying on it — free-plan terms change. Back up with pg_dump regularly.

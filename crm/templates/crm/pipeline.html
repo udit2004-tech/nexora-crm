@@ -1,0 +1,1 @@
+{% extends 'crm/base.html' %}{% block content %}<h1>Sales Pipeline</h1><div class="kanban-row">{% for stage, deals in stages %}<div class="card kanban-col"><h3>{{ stage }}</h3>{% for d in deals %}<p>{{ d.title }}<br>₹{{ d.value }} · {{ d.probability }}%</p>{% empty %}<p class="muted">—</p>{% endfor %}</div>{% endfor %}</div>{% endblock %}
