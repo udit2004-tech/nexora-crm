@@ -353,3 +353,140 @@ class SettingsMergeImportTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, "Nexora AI insights")
         self.assertContains(r, "Getting started")
+
+class WhatsAppClickToChatTests(TestCase):
+    """Weekly feature 2026-12-19: WhatsApp click-to-chat via wa.me."""
+    def setUp(self):
+        self.t, self.u = make_tenant_user("wauser")
+        self.client.force_login(self.u)
+        self.lead = Lead.objects.create(tenant=self.t, name="Priya Sharma",
+                                        phone="98765 43210", email="priya@x.in")
+
+    # ---- phone normalization ----
+    def test_normalize_10_digit_gets_india_code(self):
+        from .whatsapp import normalize_phone
+        self.assertEqual(normalize_phone("9876543210"), "919876543210")
+    def test_normalize_spaces_dashes_parens(self):
+        from .whatsapp import normalize_phone
+        self.assertEqual(normalize_phone("(98765) 432-10"), "919876543210")
+    def test_normalize_zero_prefixed_11_digit(self):
+        from .whatsapp import normalize_phone
+        self.assertEqual(normalize_phone("09876543210"), "919876543210")
+    def test_normalize_plus91_kept(self):
+        from .whatsapp import normalize_phone
+        self.assertEqual(normalize_phone("+91 98765 43210"), "919876543210")
+    def test_normalize_other_country_code_kept(self):
+        from .whatsapp import normalize_phone
+        self.assertEqual(normalize_phone("+1 415 555 0132"), "14155550132")
+    def test_normalize_invalid_returns_none(self):
+        from .whatsapp import normalize_phone
+        for bad in ("", None, "12345", "abcdefghij", "98765", "+91 123"):
+            self.assertIsNone(normalize_phone(bad), bad)
+    def test_build_wa_url_encodes_text(self):
+        from .whatsapp import build_wa_url
+        url = build_wa_url("9876543210", "Hello Priya & team?")
+        self.assertEqual(url, "https://wa.me/919876543210?text=Hello%20Priya%20%26%20team%3F")
+        self.assertIsNone(build_wa_url("123", "hi"))
+
+    # ---- templates ----
+    def test_templates_filled_with_name_and_company(self):
+        from .whatsapp import render_whatsapp_templates
+        ts = render_whatsapp_templates("Priya Sharma", "T-wauser", "wauser")
+        self.assertEqual([t["key"] for t in ts],
+                         ["greeting", "follow_up", "quotation", "payment", "meeting"])
+        for t in ts:
+            self.assertIn("Priya Sharma", t["message"])
+            self.assertIn("T-wauser", t["message"])
+            self.assertNotIn("{name}", t["message"])
+
+    # ---- picker page ----
+    def test_picker_renders_templates_and_honesty_note(self):
+        r = self.client.get(f"/leads/{self.lead.pk}/whatsapp/")
+        self.assertEqual(r.status_code, 200)
+        for label in ("General greeting", "Follow-up", "Quotation sent",
+                      "Payment reminder", "Meeting reminder"):
+            self.assertContains(r, label)
+        self.assertContains(r, "Priya Sharma")
+        self.assertContains(r, "not the WhatsApp Business API")
+        self.assertContains(r, "+919876543210")
+    def test_picker_no_phone_shows_clear_error(self):
+        lead = Lead.objects.create(tenant=self.t, name="No Phone")
+        r = self.client.get(f"/leads/{lead.pk}/whatsapp/")
+        self.assertContains(r, "No phone number saved")
+        self.assertNotContains(r, "Open WhatsApp chat")
+    def test_picker_invalid_phone_shows_clear_error(self):
+        lead = Lead.objects.create(tenant=self.t, name="Bad Phone", phone="12345")
+        r = self.client.get(f"/leads/{lead.pk}/whatsapp/")
+        self.assertContains(r, "cannot be used for WhatsApp")
+        self.assertNotContains(r, "Open WhatsApp chat")
+
+    # ---- send action: redirect + truthful activity log ----
+    def test_post_redirects_to_wa_me_and_logs_activity(self):
+        r = self.client.post(f"/leads/{self.lead.pk}/whatsapp/",
+                             {"template": "follow_up", "message": "Hello Priya, following up!"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.url, "https://wa.me/919876543210?text=Hello%20Priya%2C%20following%20up%21")
+        act = Activity.objects.get(related_lead=self.lead)
+        self.assertEqual(act.tenant, self.t)
+        self.assertEqual(act.user, self.u)
+        self.assertIn("WhatsApp chat opened", act.subject)
+        self.assertIn("Follow-up", act.subject)
+        self.assertNotIn("sent", act.subject.lower().replace("quotation sent", ""))
+    def test_post_empty_message_rejected_no_activity(self):
+        r = self.client.post(f"/leads/{self.lead.pk}/whatsapp/",
+                             {"template": "greeting", "message": "   "})
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Message is empty")
+        self.assertFalse(Activity.objects.filter(related_lead=self.lead).exists())
+    def test_contact_post_logs_against_account(self):
+        acc = Account.objects.create(tenant=self.t, name="Sharma Traders")
+        c = Contact.objects.create(tenant=self.t, account=acc, name="Rahul",
+                                   phone="098765 43211")
+        r = self.client.post(f"/contacts/{c.pk}/whatsapp/",
+                             {"template": "payment", "message": "Payment reminder"})
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.url.startswith("https://wa.me/919876543211?text="))
+        act = Activity.objects.get(related_account=acc)
+        self.assertIn("WhatsApp chat opened", act.subject)
+        self.assertIn("Payment reminder", act.subject)
+
+    # ---- tenant isolation / permissions ----
+    def test_cross_tenant_lead_whatsapp_404(self):
+        t2, u2 = make_tenant_user("waother")
+        self.client.force_login(u2)
+        self.assertEqual(self.client.get(f"/leads/{self.lead.pk}/whatsapp/").status_code, 404)
+        self.assertEqual(self.client.post(f"/leads/{self.lead.pk}/whatsapp/",
+                                          {"template": "greeting", "message": "hi"}).status_code, 404)
+        self.assertFalse(Activity.objects.filter(related_lead=self.lead).exists())
+    def test_customer_role_forbidden(self):
+        t3, u3 = make_tenant_user("wacust", role="Customer")
+        lead3 = Lead.objects.create(tenant=t3, name="Cust Lead", phone="9876543210")
+        self.client.force_login(u3)
+        self.assertEqual(self.client.get(f"/leads/{lead3.pk}/whatsapp/").status_code, 403)
+    def test_whatsapp_requires_login(self):
+        self.client.logout()
+        self.assertEqual(self.client.get(f"/leads/{self.lead.pk}/whatsapp/").status_code, 302)
+
+    # ---- buttons on pages ----
+    def test_button_on_lead_detail_and_list(self):
+        r = self.client.get(f"/leads/{self.lead.pk}/")
+        self.assertContains(r, f'href="/leads/{self.lead.pk}/whatsapp/"')
+        r = self.client.get("/leads/")
+        self.assertContains(r, f'href="/leads/{self.lead.pk}/whatsapp/"')
+    def test_no_phone_lead_shows_disabled_state(self):
+        lead = Lead.objects.create(tenant=self.t, name="Phoneless")
+        r = self.client.get(f"/leads/{lead.pk}/")
+        self.assertContains(r, "WhatsApp (no phone)")
+        self.assertNotContains(r, f'href="/leads/{lead.pk}/whatsapp/"')
+    def test_button_on_customer_detail_and_list(self):
+        acc = Account.objects.create(tenant=self.t, name="Acme Retail")
+        c = Contact.objects.create(tenant=self.t, account=acc, name="Meera",
+                                   phone="9876543212")
+        r = self.client.get(f"/customers/{acc.pk}/")
+        self.assertContains(r, f'href="/contacts/{c.pk}/whatsapp/"')
+        r = self.client.get("/customers/")
+        self.assertContains(r, f'href="/contacts/{c.pk}/whatsapp/"')
+    def test_customer_without_contact_phone_shows_disabled(self):
+        Account.objects.create(tenant=self.t, name="No Contact Co")
+        r = self.client.get("/customers/")
+        self.assertContains(r, "WhatsApp (no phone)")

@@ -25,3 +25,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:9px 8px;border-bottom:1p
 .kanban-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
 .pager{margin:12px 0;color:var(--muted)}
 @media(max-width:800px){.layout{flex-direction:column}.sidebar{width:100%;height:auto;position:static}.grid2{grid-template-columns:1fr}}
+.btn.whatsapp{background:#128c4b;color:#fff;border:none;font-weight:600}
+.btn.whatsapp:hover{background:#0e7a40}
+.btn.disabled{opacity:.55;cursor:not-allowed}
+.wa-templates{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}

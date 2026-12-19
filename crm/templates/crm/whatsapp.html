@@ -1,0 +1,40 @@
+{% extends 'crm/base.html' %}{% block content %}
+<h1>WhatsApp — {{ obj.name }}</h1>
+<div class="card form">
+  {% if obj.phone %}<p class="muted">Phone: {{ obj.phone }}{% if number %} · WhatsApp number: +{{ number }}{% endif %}</p>{% endif %}
+  {% if error %}<p class="msg error">{{ error }}</p>{% endif %}
+  {% if number %}
+  <p class="muted">Choose a template, edit the message if you like, then open WhatsApp. This is click-to-chat: WhatsApp opens with your message pre-filled and <b>you press send inside WhatsApp</b> — NEXORA CRM does not send the message automatically (this is not the WhatsApp Business API). Opening the chat is logged in Activities as “WhatsApp chat opened”.</p>
+  <div class="wa-templates" role="group" aria-label="Message templates">
+    {% for t in templates %}<button type="button" class="btn wa-template{% if t.key == selected %} primary{% endif %}" data-key="{{ t.key }}" data-message="{{ t.message }}">{{ t.label }}</button>{% endfor %}
+  </div>
+  <form method="post" target="_blank" rel="noopener">
+    {% csrf_token %}
+    <input type="hidden" name="template" id="wa-template-key" value="{{ selected }}">
+    <label for="wa-message"><b>Message</b></label>
+    <textarea class="input" id="wa-message" name="message" rows="5" required>{{ message }}</textarea>
+    <p>
+      <button class="btn whatsapp" type="submit">Open WhatsApp chat</button>
+      <a class="btn ghost" href="{{ back_url }}">Back</a>
+    </p>
+  </form>
+  <script>
+    (function () {
+      var box = document.getElementById('wa-message');
+      var key = document.getElementById('wa-template-key');
+      document.querySelectorAll('.wa-template').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          box.value = btn.getAttribute('data-message');
+          key.value = btn.getAttribute('data-key');
+          document.querySelectorAll('.wa-template').forEach(function (b) { b.classList.remove('primary'); });
+          btn.classList.add('primary');
+          box.focus();
+        });
+      });
+    })();
+  </script>
+  {% else %}
+  <p><a class="btn ghost" href="{{ back_url }}">Back</a></p>
+  {% endif %}
+</div>
+{% endblock %}

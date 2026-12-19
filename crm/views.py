@@ -19,6 +19,7 @@ from .models import *
 from .forms import *
 from .utils import *
 from . import ai
+from .whatsapp import normalize_phone, build_wa_url, render_whatsapp_templates, TEMPLATE_LABELS
 
 # ---------- helpers ----------
 def tenant_qs(request, model):
@@ -288,7 +289,20 @@ def _portal_accounts_qs(request):
 def customers_list(request):
     if _is_customer_role(request):
         return redirect("customer_portal")
-    return _generic_list(request, Account, "crm/customers.html", AccountForm, ("name","industry","city"), ("segment","type"))
+    qs = tenant_qs(request, Account).order_by("-created_at").prefetch_related("contacts")
+    q = request.GET.get("q", "")
+    if q:
+        qs = qs.filter(Q(name__icontains=q) | Q(industry__icontains=q) | Q(city__icontains=q))
+    for p in ("segment", "type"):
+        v = request.GET.get(p)
+        if v: qs = qs.filter(**{p: v})
+    sort = request.GET.get("sort")
+    if sort in ("name", "-name", "-created_at", "created_at"): qs = qs.order_by(sort)
+    page = _paginate(request, qs)
+    for acc in page:  # first contact with a phone drives the row's WhatsApp button
+        acc.wa_contact = next((c for c in acc.contacts.all() if c.phone), None)
+    return render(request, "crm/customers.html",
+                  {"objects": page, "q": q, "model_name": "Account", "form": AccountForm()})
 @login_required
 def customer_create(request):
     form = AccountForm(request.POST or None)
@@ -313,6 +327,67 @@ def customer_detail(request, pk):
 @login_required
 def contacts_list(request):
     return _generic_list(request, Contact, "crm/contacts.html", ContactForm, ("name","email","phone"), ())
+
+# ---------- WhatsApp click-to-chat ----------
+def _whatsapp_picker(request, obj, kind):
+    """Template picker + send for a Lead or Contact.
+
+    GET shows editable pre-filled templates. POST logs an Activity
+    ("WhatsApp chat opened" — never "message sent", because wa.me only
+    opens WhatsApp with pre-filled text) and redirects to the wa.me link;
+    the form targets a new tab so the CRM stays open.
+    """
+    if _is_customer_role(request):
+        return HttpResponse("WhatsApp click-to-chat is for workspace team members.", status=403)
+    tenant = obj.tenant
+    sender = request.user.get_full_name() or request.user.username
+    templates = render_whatsapp_templates(obj.name, tenant.name, sender)
+    number = normalize_phone(obj.phone)
+    back_url = f"/leads/{obj.pk}/" if kind == "lead" else (f"/customers/{obj.account_id}/" if obj.account_id else "/contacts/")
+    ctx = {"obj": obj, "kind": kind, "templates": templates, "number": number,
+           "back_url": back_url, "error": None, "selected": "greeting",
+           "message": templates[0]["message"]}
+    if not obj.phone:
+        ctx["error"] = f"No phone number saved for {obj.name}. Add a phone number first, then use WhatsApp."
+        return render(request, "crm/whatsapp.html", ctx)
+    if not number:
+        ctx["error"] = (f"The saved phone number '{obj.phone}' cannot be used for WhatsApp. "
+                        "Please correct it to a valid mobile number (for example 98765 43210 or +91 98765 43210).")
+        return render(request, "crm/whatsapp.html", ctx)
+    if request.method == "POST":
+        key = request.POST.get("template", "greeting")
+        if key not in TEMPLATE_LABELS: key = "greeting"
+        message = (request.POST.get("message") or "").strip()
+        ctx["selected"] = key; ctx["message"] = message
+        if not message:
+            ctx["error"] = "Message is empty. Please write a message before opening WhatsApp."
+            return render(request, "crm/whatsapp.html", ctx)
+        url = build_wa_url(obj.phone, message)
+        if not url:  # number became invalid between checks — never open a broken link
+            ctx["error"] = "This phone number cannot be used for WhatsApp. Please correct it and try again."
+            return render(request, "crm/whatsapp.html", ctx)
+        Activity.objects.create(
+            tenant=tenant, kind="note",
+            subject=f"WhatsApp chat opened — {obj.name} ({TEMPLATE_LABELS[key]})",
+            body=(f"{sender} opened a WhatsApp chat with {obj.name} (+{number}) "
+                  f"using the '{TEMPLATE_LABELS[key]}' template. "
+                  f"Pre-filled message: {message}"),
+            related_lead=obj if kind == "lead" else None,
+            related_account=obj.account if kind == "contact" else None,
+            user=request.user)
+        audit(request, "WHATSAPP", kind.title(), obj.id, TEMPLATE_LABELS[key])
+        return redirect(url)
+    return render(request, "crm/whatsapp.html", ctx)
+
+@login_required
+def lead_whatsapp(request, pk):
+    lead = get_object_or_404(tenant_qs(request, Lead), pk=pk)
+    return _whatsapp_picker(request, lead, "lead")
+
+@login_required
+def contact_whatsapp(request, pk):
+    contact = get_object_or_404(tenant_qs(request, Contact), pk=pk)
+    return _whatsapp_picker(request, contact, "contact")
 
 # ---------- sales ----------
 @login_required

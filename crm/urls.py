@@ -86,4 +86,7 @@ urlpatterns = [
     path("portal/", views.customer_portal, name="customer_portal"),
     path("customers/import/", views.customers_import, name="customers_import"),
     path("leads/<int:pk>/merge/", views.lead_merge, name="lead_merge"),
+    # weekly feature 2026-12-19: WhatsApp click-to-chat (wa.me, no API key)
+    path("leads/<int:pk>/whatsapp/", views.lead_whatsapp, name="lead_whatsapp"),
+    path("contacts/<int:pk>/whatsapp/", views.contact_whatsapp, name="contact_whatsapp"),
 ]

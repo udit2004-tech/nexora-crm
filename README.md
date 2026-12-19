@@ -27,8 +27,15 @@ Or manually: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ## Modules
 Identity/RBAC, Leads (scoring, duplicates, import/export, bulk, convert), Customers 360°, Sales pipeline/forecast/targets, Products/Inventory/Quotations (real ReportLab PDF, typed e-signature, GST), Orders/Invoices/Payments/Credit notes/Expenses, Tasks/Kanban/Calendar/Projects, Campaigns (console email in dev), Tickets/SLA/Knowledge/CSAT, HR/Attendance/Leave, Workflows/Webhooks (real ping, records HTTP status), Audit log, AI Hub (lead score breakdown, forecast, churn, sentiment heuristic, NL search, email drafts), Reports (CSV + real .xlsx), SaaS Admin (plans, API keys, feature flags), API v1 (see API.md).
 
+## WhatsApp click-to-chat (weekly feature, 2026-12-19)
+- **WhatsApp button** on lead detail/list, customer detail (per contact), customers list and contacts list wherever a phone number exists; rows without a phone show a disabled "WhatsApp (no phone)" state with the reason.
+- Clicking opens a **template picker**: General greeting, Follow-up, Quotation sent, Payment reminder, Meeting reminder — pre-filled with the lead/contact name and your company name, fully editable before sending.
+- "Open WhatsApp chat" opens a real `https://wa.me/<number>?text=<message>` link in a new tab. Phone numbers are normalized automatically (10-digit Indian numbers get `91`, `0`-prefixed numbers are corrected, `+91`/other country codes are kept; invalid numbers show a clear error instead of opening a broken link).
+- Each opened chat is logged in **Activities** as "WhatsApp chat opened" with the template used. Tenant isolation applies: you can only WhatsApp your own workspace's leads/contacts.
+- **Honest note:** this is click-to-chat via wa.me — WhatsApp opens with the message pre-filled and the user presses send inside WhatsApp. It is **not** the WhatsApp Business API, needs no key, and never sends automatically.
+
 ## Honest limits
-- SMS/WhatsApp: NOT_CONNECTED until Twilio/WhatsApp keys in `.env` — never fake-sent.
+- SMS / WhatsApp Business API: NOT_CONNECTED until Twilio/WhatsApp keys in `.env` — never fake-sent. (WhatsApp click-to-chat above works without any key.)
 - Email: console backend in dev; configure SMTP for production.
 - AI: Nexora AI local engine is pure-Python rules/heuristic, labelled as such. Enhanced answers need a real `OPENAI_API_KEY` (paid OpenAI account). TensorFlow/PyTorch/scikit-learn are an optional extension, not installed.
 - OTP: demo time-based code shown on screen; real SMS OTP needs a provider.
