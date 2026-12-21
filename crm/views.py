@@ -20,6 +20,7 @@ from .forms import *
 from .utils import *
 from . import ai
 from .whatsapp import normalize_phone, build_wa_url, render_whatsapp_templates, TEMPLATE_LABELS
+from . import excel_import
 
 # ---------- helpers ----------
 def tenant_qs(request, model):
@@ -253,20 +254,84 @@ def lead_convert(request, pk):
     messages.success(request, f"Lead converted: account '{acc.name}' and deal '{deal.title}' created.")
     return redirect("lead_detail", pk=pk)
 
+# ---------- Excel / CSV import (weekly feature 2026-12-21) ----------
+def _import_forbidden(request):
+    return _is_customer_role(request)
+
+def _run_import(request, kind):
+    """Shared leads/customers import: .xlsx or .csv, truthful report.
+
+    Redirects to the list page with the report in messages (added /
+    skipped duplicates / bad rows with row numbers), audit-logged.
+    """
+    is_leads = kind == "leads"
+    label = "Leads" if is_leads else "Customers"
+    back = "leads" if is_leads else "customers"
+    import_url = "leads_import" if is_leads else "customers_import"
+    if _import_forbidden(request):
+        return HttpResponse("Import is for workspace team members.", status=403)
+    if request.method == "POST":
+        uploaded = request.FILES.get("file")
+        if not uploaded:
+            messages.error(request, "Please choose an Excel (.xlsx) or CSV (.csv) file to import.")
+            return redirect(import_url)
+        tenant = user_tenant(request)
+        if not tenant:
+            messages.error(request, "No workspace is linked to your account, so nothing was imported.")
+            return redirect(import_url)
+        aliases = excel_import.LEAD_ALIASES if is_leads else excel_import.CUSTOMER_ALIASES
+        try:
+            rows = excel_import.read_upload(uploaded, aliases, label.lower())
+        except excel_import.ImportFileError as exc:
+            messages.error(request, str(exc))
+            return redirect(import_url)
+        strict_phone = (uploaded.name or "").lower().endswith(".xlsx")
+        if is_leads:
+            report = excel_import.import_leads(tenant, rows, strict_phone=strict_phone)
+        else:
+            report = excel_import.import_customers(tenant, rows, strict_phone=strict_phone)
+        audit(request, "IMPORT", "Lead" if is_leads else "Account", "",
+              f"{label} import ({uploaded.name}): {report['added']} added, "
+              f"{report['skipped_duplicates']} duplicates skipped, "
+              f"{report['bad_rows']} bad rows of {report['total']}")
+        messages.success(request,
+            f"{label} import complete: {report['added']} added, "
+            f"{report['skipped_duplicates']} duplicates skipped, "
+            f"{report['bad_rows']} bad rows (of {report['total']} rows).")
+        for reason in report["bad_reasons"]:
+            messages.warning(request, "Bad row — " + reason)
+        if report["bad_rows"] > len(report["bad_reasons"]):
+            messages.warning(request,
+                f"…and {report['bad_rows'] - len(report['bad_reasons'])} more bad rows "
+                f"(showing first {len(report['bad_reasons'])}).")
+        for dup in report["duplicate_rows"]:
+            messages.info(request, dup)
+        return redirect(back)
+    headers = (excel_import.LEAD_TEMPLATE_HEADERS if is_leads
+               else excel_import.CUSTOMER_TEMPLATE_HEADERS)
+    return render(request, "crm/import.html", {
+        "title": f"Import {label} from Excel (.xlsx) or CSV",
+        "kind": kind, "headers": headers,
+        "template_url_name": "leads_import_template" if is_leads else "customers_import_template",
+        "max_rows": excel_import.MAX_ROWS})
+
 @login_required
 def leads_import(request):
-    if request.method == "POST" and request.FILES.get("file"):
-        f = request.FILES["file"]; data = f.read().decode("utf-8", errors="ignore")
-        reader = csv.DictReader(io.StringIO(data)); created, skipped = 0, 0; t = user_tenant(request)
-        for row in reader:
-            email = (row.get("email") or "").strip()
-            if email and Lead.objects.filter(tenant=t, email__iexact=email).exists(): skipped += 1; continue
-            Lead.objects.create(tenant=t, name=row.get("name","Unknown"), email=email, phone=row.get("phone",""),
-                company=row.get("company",""), city=row.get("city",""), source=row.get("source","Website") or "Website")
-            created += 1
-        messages.success(request, f"Import complete: {created} created, {skipped} duplicates skipped.")
-        return redirect("leads")
-    return render(request, "crm/import.html", {"title": "Import Leads (CSV: name,email,phone,company,city,source)"})
+    return _run_import(request, "leads")
+
+@login_required
+def customers_import(request):
+    return _run_import(request, "customers")
+
+@login_required
+def import_template(request, kind):
+    """Downloadable sample .xlsx template (headers + one EXAMPLE row)."""
+    if _import_forbidden(request):
+        return HttpResponse("Import is for workspace team members.", status=403)
+    data = excel_import.sample_template_bytes(kind)
+    resp = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="nexora-{kind}-import-template.xlsx"'
+    return resp
 
 @login_required
 def leads_export(request):
@@ -897,25 +962,7 @@ def customer_portal(request):
         messages.error(request, "No customer account is linked to your user yet — ask your admin to link it.")
     return render(request, "crm/portal.html", {"accounts": accounts, "invoices": invoices, "tickets": tickets})
 
-# ---------- customers CSV import ----------
-@login_required
-def customers_import(request):
-    if request.method == "POST" and request.FILES.get("file"):
-        f = request.FILES["file"]; data = f.read().decode("utf-8", errors="ignore")
-        reader = csv.DictReader(io.StringIO(data)); created, skipped = 0, 0; t = user_tenant(request)
-        for row in reader:
-            name = (row.get("name") or "").strip()
-            if not name:
-                skipped += 1; continue
-            if Account.objects.filter(tenant=t, name__iexact=name).exists():
-                skipped += 1; continue
-            Account.objects.create(tenant=t, name=name, type=row.get("type", "company") or "company",
-                                   industry=row.get("industry", ""), city=row.get("city", ""),
-                                   tags=row.get("tags", ""), segment=row.get("segment", ""))
-            created += 1
-        messages.success(request, f"Import complete: {created} created, {skipped} skipped (blank/duplicate).")
-        return redirect("customers")
-    return render(request, "crm/import.html", {"title": "Import Customers (CSV: name,type,industry,city,tags,segment)"})
+# customers Excel/CSV import lives with leads import above (weekly feature 2026-12-21)
 
 # ---------- lead duplicate merge ----------
 @login_required

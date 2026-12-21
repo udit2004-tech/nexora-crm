@@ -490,3 +490,160 @@ class WhatsAppClickToChatTests(TestCase):
         Account.objects.create(tenant=self.t, name="No Contact Co")
         r = self.client.get("/customers/")
         self.assertContains(r, "WhatsApp (no phone)")
+
+class ExcelImportTests(TestCase):
+    """Weekly feature 2026-12-21: Excel (.xlsx) import for leads & customers."""
+    def setUp(self):
+        self.t, self.u = make_tenant_user("xluser"); self.client.force_login(self.u)
+
+    def _xlsx(self, rows, name="import.xlsx"):
+        import io
+        from openpyxl import Workbook
+        wb = Workbook(); ws = wb.active
+        for row in rows: ws.append(row)
+        buf = io.BytesIO(); wb.save(buf); buf.seek(0); buf.name = name
+        return buf
+
+    def test_xlsx_lead_import_happy_path(self):
+        f = self._xlsx([["name", "email", "phone", "company", "city", "source"],
+                        ["Asha Verma", "asha@x.in", "9876543210", "Asha Traders", "Delhi", "Referral"],
+                        ["Ravi Kumar", "ravi@x.in", "9812345678", "", "Pune", "Website"]])
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "2 added")
+        lead = Lead.objects.get(tenant=self.t, email="asha@x.in")
+        self.assertEqual(lead.company, "Asha Traders"); self.assertEqual(lead.source, "Referral")
+        self.assertTrue(AuditLog.objects.filter(tenant=self.t, action="IMPORT").exists())
+
+    def test_xlsx_customer_import_with_contact(self):
+        f = self._xlsx([["name", "type", "industry", "city", "contact_name", "contact_email", "contact_phone"],
+                        ["Sharma Retail", "company", "Retail", "Jaipur", "Nitin Sharma", "nitin@sharma.in", "9829012345"]])
+        r = self.client.post("/customers/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added")
+        acc = Account.objects.get(tenant=self.t, name="Sharma Retail")
+        contact = Contact.objects.get(tenant=self.t, account=acc)
+        self.assertEqual(contact.email, "nitin@sharma.in"); self.assertEqual(contact.phone, "9829012345")
+
+    def test_duplicates_skipped_existing_and_in_file(self):
+        Lead.objects.create(tenant=self.t, name="Old", email="dup@x.in", phone="9000000001")
+        f = self._xlsx([["name", "email", "phone"],
+                        ["Existing Email", "DUP@x.in", "9000000002"],
+                        ["Existing Phone", "other@x.in", "+91 90000 00001"],
+                        ["Fresh", "fresh@x.in", "9000000003"],
+                        ["Fresh Again", "fresh@x.in", "9000000004"]])
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added"); self.assertContains(r, "3 duplicates skipped")
+        self.assertEqual(Lead.objects.filter(tenant=self.t).count(), 2)
+
+    def test_customer_duplicate_name_skipped(self):
+        Account.objects.create(tenant=self.t, name="Acme")
+        f = self._xlsx([["name", "city"], ["acme", "Delhi"], ["Beta", "Goa"], ["Beta", "Goa"]])
+        r = self.client.post("/customers/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added"); self.assertContains(r, "2 duplicates skipped")
+        self.assertEqual(Account.objects.filter(tenant=self.t).count(), 2)
+
+    def test_bad_rows_reported_with_row_numbers(self):
+        f = self._xlsx([["name", "email", "phone"],
+                        ["", "noname@x.in", "9876543210"],
+                        ["Bad Email", "not-an-email", "9876543211"],
+                        ["Bad Phone", "bp@x.in", "call-me"],
+                        ["Good", "good@x.in", "9876543212"]])
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added"); self.assertContains(r, "3 bad rows")
+        self.assertContains(r, "Row 2: name is required")
+        self.assertContains(r, "Row 3: invalid email")
+        self.assertContains(r, "Row 4: invalid phone")
+        self.assertEqual(Lead.objects.filter(tenant=self.t).count(), 1)
+
+    def test_header_aliases_case_and_numeric_phone(self):
+        f = self._xlsx([["Full Name", "Email Address", "Mobile Number", "Company Name", "Location", "Lead Source"],
+                        ["  Meera Joshi  ", "MEERA@x.in", 9876501234, "Joshi Foods", "Nagpur", "referral"]])
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added")
+        lead = Lead.objects.get(tenant=self.t, email="meera@x.in")
+        self.assertEqual(lead.name, "Meera Joshi"); self.assertEqual(lead.phone, "9876501234")
+        self.assertEqual(lead.city, "Nagpur"); self.assertEqual(lead.source, "Referral")
+
+    def test_empty_rows_ignored_and_value_followup(self):
+        from datetime import date
+        f = self._xlsx([["name", "email", "follow_up", "value"],
+                        ["Dated", "dated@x.in", date(2027, 1, 5), 75000],
+                        [None, None, None, None],
+                        ["", "", "", ""]])
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added"); self.assertContains(r, "of 1 rows")
+        lead = Lead.objects.get(tenant=self.t, email="dated@x.in")
+        self.assertEqual(str(lead.follow_up), "2027-01-05")
+        self.assertEqual(lead.custom_fields.get("value"), "75000")
+
+    def test_corrupt_and_wrong_extension_rejected(self):
+        import io
+        bad = io.BytesIO(b"this is not a spreadsheet"); bad.name = "broken.xlsx"
+        r = self.client.post("/leads/import/", {"file": bad}, follow=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "could not be read")
+        wrong = io.BytesIO(b"hello"); wrong.name = "notes.txt"
+        r = self.client.post("/leads/import/", {"file": wrong}, follow=True)
+        self.assertContains(r, "Excel (.xlsx) or CSV (.csv)")
+        self.assertEqual(Lead.objects.filter(tenant=self.t).count(), 0)
+
+    def test_missing_name_column_rejected(self):
+        f = self._xlsx([["email", "phone"], ["a@x.in", "9876543210"]])
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertContains(r, "Could not find a &#x27;name&#x27; column")
+        self.assertEqual(Lead.objects.filter(tenant=self.t).count(), 0)
+
+    def test_customer_role_cannot_import(self):
+        t2, cust = make_tenant_user("xlcust", role="Customer")
+        self.client.force_login(cust)
+        f = self._xlsx([["name", "email"], ["Nope", "nope@x.in"]])
+        self.assertEqual(self.client.post("/leads/import/", {"file": f}).status_code, 403)
+        self.assertEqual(self.client.get("/customers/import/").status_code, 403)
+        self.assertEqual(self.client.get("/leads/import/template/").status_code, 403)
+        self.assertFalse(Lead.objects.filter(email="nope@x.in").exists())
+
+    def test_tenant_isolation_same_email_other_tenant(self):
+        t2, u2 = make_tenant_user("xlother")
+        Lead.objects.create(tenant=t2, name="Theirs", email="shared@x.in")
+        f = self._xlsx([["name", "email"], ["Mine", "shared@x.in"]])
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added")
+        self.assertTrue(Lead.objects.filter(tenant=self.t, email="shared@x.in").exists())
+        self.assertEqual(Lead.objects.filter(email="shared@x.in").count(), 2)
+
+    def test_sample_templates_download_valid_xlsx(self):
+        import io
+        from openpyxl import load_workbook
+        for url, first_header in [("/leads/import/template/", "name"),
+                                  ("/customers/import/template/", "name")]:
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("spreadsheetml", r["Content-Type"])
+            self.assertIn("attachment", r["Content-Disposition"])
+            ws = load_workbook(io.BytesIO(r.content)).active
+            headers = [c.value for c in ws[1]]
+            self.assertEqual(headers[0], first_header)
+            self.assertIn("EXAMPLE", str(ws[2][0].value))
+
+    def test_import_pages_render_with_template_button(self):
+        r = self.client.get("/leads/import/")
+        self.assertContains(r, "Download sample Excel template")
+        self.assertContains(r, 'accept=".xlsx,.csv"')
+        r = self.client.get("/customers/import/")
+        self.assertContains(r, "Import Customers from Excel")
+        self.assertContains(self.client.get("/customers/"), "Import Excel / CSV")
+
+    def test_csv_import_still_works_with_report(self):
+        import io
+        f = io.BytesIO(b"name,email,phone,company\nCsv Lead,csv@x.in,9876543219,CsvCo\nCsv Lead 2,csv@x.in,9876543220,CsvCo\n")
+        f.name = "leads.csv"
+        r = self.client.post("/leads/import/", {"file": f}, follow=True)
+        self.assertContains(r, "1 added"); self.assertContains(r, "1 duplicates skipped")
+        self.assertTrue(Lead.objects.filter(tenant=self.t, email="csv@x.in").exists())
+
+    def test_row_limit_rejected(self):
+        from . import excel_import
+        rows = [["name", "email"]] + [[f"L{i}", f"l{i}@x.in"] for i in range(excel_import.MAX_ROWS + 1)]
+        r = self.client.post("/leads/import/", {"file": self._xlsx(rows)}, follow=True)
+        self.assertContains(r, "Too many rows")
+        self.assertEqual(Lead.objects.filter(tenant=self.t).count(), 0)

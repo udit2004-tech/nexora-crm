@@ -22,6 +22,7 @@ urlpatterns = [
     path("leads/<int:pk>/convert/", views.lead_convert, name="lead_convert"),
     path("leads/bulk/", views.lead_bulk, name="lead_bulk"),
     path("leads/import/", views.leads_import, name="leads_import"),
+    path("leads/import/template/", views.import_template, {"kind": "leads"}, name="leads_import_template"),
     path("leads/export/", views.leads_export, name="leads_export"),
     path("customers/", views.customers_list, name="customers"),
     path("customers/new/", views.customer_create, name="customer_create"),
@@ -85,6 +86,7 @@ urlpatterns = [
     path("capture/<slug:slug>/", views.capture_lead, name="capture_lead"),
     path("portal/", views.customer_portal, name="customer_portal"),
     path("customers/import/", views.customers_import, name="customers_import"),
+    path("customers/import/template/", views.import_template, {"kind": "customers"}, name="customers_import_template"),
     path("leads/<int:pk>/merge/", views.lead_merge, name="lead_merge"),
     # weekly feature 2026-12-19: WhatsApp click-to-chat (wa.me, no API key)
     path("leads/<int:pk>/whatsapp/", views.lead_whatsapp, name="lead_whatsapp"),

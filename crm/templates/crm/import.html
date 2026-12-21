@@ -1,1 +1,19 @@
-{% extends 'crm/base.html' %}{% block content %}<h1>{{ title }}</h1><form method="post" enctype="multipart/form-data" class="card form">{% csrf_token %}<input type="file" name="file" accept=".csv" required><button class="btn primary">Import</button></form><p class="muted">Duplicates by email are skipped and reported.</p>{% endblock %}
+{% extends 'crm/base.html' %}{% block content %}
+<h1>{{ title }}</h1>
+<div class="card">
+  <p>Upload an <strong>Excel (.xlsx)</strong> or CSV file. The first row must be the headers.
+     Headers are flexible — for example <em>Full Name</em>, <em>Mobile Number</em> and
+     <em>Email Address</em> are understood. Maximum {{ max_rows }} rows per import.</p>
+  <p>Columns: {% for h in headers %}<code>{{ h }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+  <p><a class="btn" href="{% url template_url_name %}">⬇ Download sample Excel template</a></p>
+  <form method="post" enctype="multipart/form-data" class="form">
+    {% csrf_token %}
+    <input type="file" name="file" accept=".xlsx,.csv" required>
+    <button class="btn primary">Import</button>
+  </form>
+  <p class="muted">Duplicates (same email/phone{% if kind == "customers" %} or customer name{% endif %},
+     including duplicates inside the file) are skipped. Rows with a missing name or an invalid
+     email/phone are not imported — after import you will see a report with added, skipped and
+     bad-row counts, with row numbers and reasons.</p>
+</div>
+{% endblock %}

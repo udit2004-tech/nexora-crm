@@ -34,6 +34,13 @@ Identity/RBAC, Leads (scoring, duplicates, import/export, bulk, convert), Custom
 - Each opened chat is logged in **Activities** as "WhatsApp chat opened" with the template used. Tenant isolation applies: you can only WhatsApp your own workspace's leads/contacts.
 - **Honest note:** this is click-to-chat via wa.me — WhatsApp opens with the message pre-filled and the user presses send inside WhatsApp. It is **not** the WhatsApp Business API, needs no key, and never sends automatically.
 
+## Excel import (weekly feature, 2026-12-21)
+- **Import leads and customers from Excel (.xlsx) or CSV** — Leads → *Import Excel / CSV*, Customers → *Import Excel / CSV*. The first row must be the headers; header names are flexible and case-insensitive (e.g. `Full Name`, `Mobile Number`, `Email Address`, `Company Name` are understood). A downloadable **sample Excel template** (headers + one clearly marked EXAMPLE row) is on each import page.
+- Lead columns: `name, email, phone, company, city, source, status, follow_up, value, notes` (aliases like `mobile`, `amount`, `lead source` also work). Customer columns: `name, type, industry, city, tags, segment, contact_name, contact_email, contact_phone, contact_role` — when contact fields are filled, a contact is created under the customer.
+- **Validation & duplicates:** name is required; invalid email/phone rows are rejected as bad rows. Duplicates by email or phone (leads) / customer name or contact email (customers) — including duplicates inside the file itself — are skipped, never created twice. Empty rows are ignored; numbers stored as numbers in Excel (phone/value) and date cells are handled.
+- **Report:** after import you see exactly how many rows were added, how many duplicates were skipped and how many rows were bad, with row numbers and reasons (first 20 listed). Every import is audit-logged.
+- **Limits:** maximum 5,000 rows and 5 MB per file; corrupt or non-Excel/CSV files are rejected with a clear error. Customer-role users cannot import; imports only ever touch your own workspace.
+
 ## Honest limits
 - SMS / WhatsApp Business API: NOT_CONNECTED until Twilio/WhatsApp keys in `.env` — never fake-sent. (WhatsApp click-to-chat above works without any key.)
 - Email: console backend in dev; configure SMTP for production.
