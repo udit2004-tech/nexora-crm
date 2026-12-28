@@ -41,6 +41,12 @@ Identity/RBAC, Leads (scoring, duplicates, import/export, bulk, convert), Custom
 - **Report:** after import you see exactly how many rows were added, how many duplicates were skipped and how many rows were bad, with row numbers and reasons (first 20 listed). Every import is audit-logged.
 - **Limits:** maximum 5,000 rows and 5 MB per file; corrupt or non-Excel/CSV files are rejected with a clear error. Customer-role users cannot import; imports only ever touch your own workspace.
 
+## Invoice share link (weekly feature, 2026-12-28)
+- **Share any invoice with a secure link** — open an invoice → *Share link* → *Create share link*, then *Copy share link* (real clipboard copy with a select-and-copy fallback) and send it to your customer by WhatsApp, email or SMS. The invoices list also shows a *Copy share link* button for already-shared invoices.
+- The customer opens `/share/invoice/<token>/` in their browser **without logging in** and sees a clean, print-friendly, read-only invoice: your company name/logo (from Settings branding), invoice number, customer, dates, subtotal, GST, total, paid and outstanding amounts, and the current status — it always reflects the latest status, unlike a PDF or screenshot.
+- **You stay in control:** *Revoke link* disables the link immediately (the old URL then shows "not found"); *Regenerate link* creates a new link and invalidates the old one. Tokens are unguessable (`secrets.token_urlsafe(32)`), the public page is marked `noindex`, and unknown/revoked tokens return a plain 404 that reveals nothing. Create/regenerate/revoke are audit-logged; only workspace team members can manage links (Customer-role users cannot), and you can only share your own workspace's invoices.
+- **Honest note:** anyone who has the link can view that one invoice — treat it like the invoice itself and revoke/regenerate if it is forwarded somewhere it should not be. No payment is collected on the shared page.
+
 ## Honest limits
 - SMS / WhatsApp Business API: NOT_CONNECTED until Twilio/WhatsApp keys in `.env` — never fake-sent. (WhatsApp click-to-chat above works without any key.)
 - Email: console backend in dev; configure SMTP for production.

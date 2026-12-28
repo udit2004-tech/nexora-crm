@@ -1,0 +1,62 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Invoice {{ inv.number }} — {{ inv.tenant.name }}</title>
+<style>
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#0b1020;color:#e8ecf8;margin:0;padding:24px 16px}
+  .sheet{max-width:720px;margin:0 auto;background:#141b33;border:1px solid #2a3560;border-radius:16px;padding:32px}
+  .head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
+  .logo{height:52px;border-radius:10px}
+  h1{font-size:22px;margin:14px 0 2px}
+  .muted{color:#9aa7cc;font-size:14px}
+  .badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:13px;font-weight:600;background:#24305e;color:#cdd8ff;text-transform:capitalize}
+  .badge.paid{background:#0f3d2e;color:#7fe7c0}.badge.overdue{background:#4a1620;color:#ff9db0}
+  table{width:100%;border-collapse:collapse;margin:20px 0}
+  td,th{padding:10px 8px;border-bottom:1px solid #2a3560;text-align:left;font-size:15px}
+  td.amt,th.amt{text-align:right}
+  tr.total td{font-weight:700;font-size:17px;border-bottom:none}
+  .grid{display:flex;gap:24px;flex-wrap:wrap;margin-top:18px}
+  .grid div{min-width:180px}
+  .label{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#9aa7cc}
+  .btn{background:#4f6bff;color:#fff;border:none;border-radius:10px;padding:10px 18px;font-size:15px;cursor:pointer}
+  .foot{max-width:720px;margin:16px auto 0;text-align:center;color:#9aa7cc;font-size:13px}
+  @media print{body{background:#fff;color:#111;padding:0}.sheet{background:#fff;border:none;color:#111}
+    .muted,.label{color:#555}td,th{border-bottom:1px solid #ccc}.badge{background:#eee;color:#111}
+    .noprint{display:none}}
+</style></head><body>
+<div class="sheet">
+  <div class="head">
+    <div>
+      <img class="logo" src="{% if branding %}{{ branding.logo_url }}{% else %}{% static 'crm/logo.png' %}{% endif %}" alt="{{ inv.tenant.name }} logo">
+      <h1>{{ inv.tenant.name }}</h1>
+      {% if branding and branding.address %}<div class="muted">{{ branding.address|linebreaksbr }}</div>{% endif %}
+      {% if branding and branding.gstin %}<div class="muted">GSTIN: {{ branding.gstin }}</div>{% endif %}
+    </div>
+    <div style="text-align:right">
+      <div class="label">Invoice</div>
+      <div style="font-size:20px;font-weight:700">{{ inv.number }}</div>
+      <span class="badge {{ inv.status }}">{{ inv.get_status_display }}</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div><div class="label">Billed to</div><div>{{ inv.account|default:"—" }}{% if inv.account and inv.account.city %}<br><span class="muted">{{ inv.account.city }}</span>{% endif %}</div></div>
+    <div><div class="label">Invoice date</div><div>{{ inv.created_at|date:"d M Y" }}</div></div>
+    <div><div class="label">Due date</div><div>{{ inv.due_date|date:"d M Y"|default:"—" }}</div></div>
+    {% if inv.order %}<div><div class="label">Order</div><div>{{ inv.order.number }}</div></div>{% endif %}
+  </div>
+
+  <table>
+    <tr><th>Description</th><th class="amt">Amount</th></tr>
+    <tr><td>Subtotal</td><td class="amt">₹{{ inv.subtotal }}</td></tr>
+    <tr><td>GST ({{ inv.gst_pct }}%)</td><td class="amt">₹{{ inv.gst_amount }}</td></tr>
+    <tr class="total"><td>Total</td><td class="amt">₹{{ inv.total }}</td></tr>
+    <tr><td>Paid</td><td class="amt">₹{{ inv.paid_total }}</td></tr>
+    <tr><td><b>Outstanding</b></td><td class="amt"><b>₹{{ inv.outstanding }}</b></td></tr>
+  </table>
+
+  <p class="muted">This is a read-only shared view of invoice {{ inv.number }} from {{ inv.tenant.name }}. It always shows the current status. To pay or ask a question, please contact {{ inv.tenant.name }} directly.</p>
+  <p class="noprint"><button class="btn" type="button" onclick="window.print()">Print / Save as PDF</button></p>
+</div>
+<p class="foot">Powered by NEXORA CRM</p>
+</body></html>

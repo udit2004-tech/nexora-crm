@@ -1,5 +1,5 @@
 """NEXORA CRM web views — every button performs its real action."""
-import csv, io, json, urllib.request, urllib.error
+import csv, io, json, secrets, urllib.request, urllib.error
 from decimal import Decimal
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login, logout, authenticate
@@ -574,7 +574,58 @@ def invoice_detail(request, pk):
     if request.method == "POST" and request.POST.get("credit"):
         CreditNote.objects.create(tenant=inv.tenant, invoice=inv, amount=request.POST.get("amount") or 0, reason=request.POST.get("reason",""))
         messages.success(request, "Credit note created."); return redirect("invoice_detail", pk=pk)
-    return render(request, "crm/invoice_detail.html", {"inv": inv})
+    share_url = request.build_absolute_uri(f"/share/invoice/{inv.share_token}/") if inv.share_token else None
+    return render(request, "crm/invoice_detail.html", {"inv": inv, "share_url": share_url})
+
+# ---------- invoice share link (weekly feature 2026-12-28) ----------
+@login_required
+@require_POST
+def invoice_share_action(request, pk, action):
+    """Create / regenerate / revoke the public share link for an invoice.
+
+    The link is an unguessable token (secrets.token_urlsafe(32)); anyone with
+    the link can view the invoice read-only without logging in. Revoking
+    clears the token so the old URL returns 404; regenerating replaces it.
+    """
+    if _is_customer_role(request):
+        return HttpResponse("Invoice share links are for workspace team members.", status=403)
+    inv = get_object_or_404(tenant_qs(request, Invoice), pk=pk)
+    if action == "create":
+        if inv.share_token:
+            messages.info(request, f"Share link for invoice {inv.number} is already active — copy it below.")
+        else:
+            inv.share_token = secrets.token_urlsafe(32); inv.save(update_fields=["share_token", "updated_at"])
+            audit(request, "SHARE_CREATE", "Invoice", inv.id, f"Share link created for {inv.number}")
+            messages.success(request, f"Share link created for invoice {inv.number}. Anyone with the link can view it — revoke it any time.")
+    elif action == "regenerate":
+        inv.share_token = secrets.token_urlsafe(32); inv.save(update_fields=["share_token", "updated_at"])
+        audit(request, "SHARE_REGEN", "Invoice", inv.id, f"Share link regenerated for {inv.number}; old link invalidated")
+        messages.success(request, f"New share link created for invoice {inv.number}. The old link no longer works.")
+    elif action == "revoke":
+        if inv.share_token:
+            inv.share_token = None; inv.save(update_fields=["share_token", "updated_at"])
+            audit(request, "SHARE_REVOKE", "Invoice", inv.id, f"Share link revoked for {inv.number}")
+            messages.success(request, f"Share link revoked for invoice {inv.number}. The old link now shows 'not found'.")
+        else:
+            messages.info(request, f"Invoice {inv.number} has no active share link.")
+    else:
+        raise Http404
+    return redirect("invoice_detail", pk=pk)
+
+def invoice_share_public(request, token):
+    """Public read-only invoice view — no login, token is the only key.
+
+    Unknown or revoked tokens return a plain 404 so nothing about other
+    invoices or workspaces is revealed. No edit actions, no internal notes.
+    """
+    if not token:
+        raise Http404
+    inv = get_object_or_404(Invoice.objects.select_related("tenant", "account", "order"), share_token=token)
+    branding = getattr(inv.tenant, "branding", None)
+    resp = render(request, "crm/invoice_share_public.html", {"inv": inv, "branding": branding})
+    resp["X-Robots-Tag"] = "noindex, nofollow"
+    resp["Cache-Control"] = "private, no-store"
+    return resp
 @login_required
 def invoice_qr(request, pk):
     inv = get_object_or_404(tenant_qs(request, Invoice), pk=pk)

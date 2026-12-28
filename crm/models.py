@@ -197,6 +197,9 @@ class Invoice(TenantScoped):
     gst_pct = models.DecimalField(max_digits=5, decimal_places=2, default=18)
     status = models.CharField(max_length=20, choices=STATUS, default="draft")
     due_date = models.DateField(null=True, blank=True)
+    # Public share link: presence of an unguessable token = sharing enabled.
+    # Revoking clears it (public URL then 404s); regenerating replaces it.
+    share_token = models.CharField(max_length=64, null=True, blank=True, unique=True, db_index=True)
     def gst_amount(self): return self.subtotal * self.gst_pct / Decimal("100")
     def total(self): return self.subtotal + self.gst_amount()
     def paid_total(self): return sum((p.amount for p in self.payments.all()), Decimal("0"))

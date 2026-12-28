@@ -2,4 +2,36 @@
 <p><img src="{% url 'invoice_qr' inv.pk %}" alt="Invoice QR" width="150"><br><small>QR encodes invoice number + total (real qrcode lib).</small></p>
 <h3>Record payment</h3><form method="post">{% csrf_token %}<input class="input" name="amount" type="number" step="0.01" placeholder="Amount"><input class="input" name="method" value="Bank Transfer"><input class="input" name="reference" placeholder="Reference"><button class="btn primary" name="pay" value="1">Record payment</button></form>
 <h3>Credit note</h3><form method="post">{% csrf_token %}<input class="input" name="amount" type="number" step="0.01" placeholder="Amount"><input class="input" name="reason" placeholder="Reason"><button class="btn" name="credit" value="1">Create credit note</button></form>
+
+<h3 id="share">Share link</h3>
+{% if share_url %}
+<p>Anyone with this link can view this invoice read-only, without logging in. It always shows the current status.</p>
+<p><input class="input" id="share-url" readonly value="{{ share_url }}" style="width:70%" onclick="this.select()">
+<button class="btn primary" type="button" id="copy-share">Copy share link</button>
+<a class="btn" href="{{ share_url }}" target="_blank" rel="noopener">Open</a></p>
+<p><small id="copy-msg" class="muted"></small></p>
+<form method="post" action="{% url 'invoice_share_regenerate' inv.pk %}" style="display:inline">{% csrf_token %}<button class="btn">Regenerate link (old link stops working)</button></form>
+<form method="post" action="{% url 'invoice_share_revoke' inv.pk %}" style="display:inline">{% csrf_token %}<button class="btn">Revoke link</button></form>
+<script>
+document.getElementById('copy-share').addEventListener('click', function () {
+  var input = document.getElementById('share-url');
+  var msg = document.getElementById('copy-msg');
+  function fallback() {
+    input.focus(); input.select();
+    try {
+      if (document.execCommand('copy')) { msg.textContent = 'Copied to clipboard.'; return; }
+    } catch (e) {}
+    msg.textContent = 'Link selected — press Ctrl+C (or long-press) to copy it.';
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(input.value).then(function () {
+      msg.textContent = 'Copied to clipboard.';
+    }).catch(fallback);
+  } else { fallback(); }
+});
+</script>
+{% else %}
+<p class="muted">No share link yet. Create one to let your customer view this invoice in their browser without logging in. You can revoke it any time.</p>
+<form method="post" action="{% url 'invoice_share_create' inv.pk %}">{% csrf_token %}<button class="btn primary">Create share link</button></form>
+{% endif %}
 {% for p in inv.payments.all %}<p>Payment ₹{{ p.amount }} via {{ p.method }} ({{ p.reference }})</p>{% endfor %}</div>{% endblock %}

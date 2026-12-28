@@ -647,3 +647,89 @@ class ExcelImportTests(TestCase):
         r = self.client.post("/leads/import/", {"file": self._xlsx(rows)}, follow=True)
         self.assertContains(r, "Too many rows")
         self.assertEqual(Lead.objects.filter(tenant=self.t).count(), 0)
+
+class InvoiceShareLinkTests(TestCase):
+    def setUp(self):
+        self.t, self.u = make_tenant_user()
+        self.client.force_login(self.u)
+        self.acc = Account.objects.create(tenant=self.t, name="ShareCo", city="Bareilly")
+        self.inv = Invoice.objects.create(tenant=self.t, account=self.acc, subtotal=Decimal("1000"),
+                                          gst_pct=Decimal("18"), status="sent")
+
+    def _create(self):
+        r = self.client.post(f"/invoices/{self.inv.pk}/share/create/")
+        self.assertEqual(r.status_code, 302)
+        self.inv.refresh_from_db()
+        return self.inv.share_token
+
+    def test_create_and_public_view_without_login(self):
+        token = self._create()
+        self.assertTrue(token); self.assertGreaterEqual(len(token), 32)
+        self.client.logout()
+        r = self.client.get(f"/share/invoice/{token}/")
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, self.inv.number)
+        self.assertContains(r, "1180")  # total incl. GST
+        self.assertContains(r, "ShareCo")
+        self.assertContains(r, "read-only")
+
+    def test_unknown_token_404(self):
+        self.client.logout()
+        self.assertEqual(self.client.get("/share/invoice/not-a-real-token/").status_code, 404)
+
+    def test_revoked_token_404(self):
+        token = self._create()
+        self.client.post(f"/invoices/{self.inv.pk}/share/revoke/")
+        self.inv.refresh_from_db(); self.assertIsNone(self.inv.share_token)
+        self.client.logout()
+        self.assertEqual(self.client.get(f"/share/invoice/{token}/").status_code, 404)
+
+    def test_regenerate_invalidates_old_token(self):
+        old = self._create()
+        self.client.post(f"/invoices/{self.inv.pk}/share/regenerate/")
+        self.inv.refresh_from_db(); new = self.inv.share_token
+        self.assertNotEqual(old, new)
+        self.client.logout()
+        self.assertEqual(self.client.get(f"/share/invoice/{old}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/share/invoice/{new}/").status_code, 200)
+
+    def test_create_is_idempotent_and_audited(self):
+        token = self._create()
+        self.assertEqual(self._create(), token)
+        self.assertTrue(AuditLog.objects.filter(action="SHARE_CREATE", object_id=str(self.inv.id)).exists())
+        self.client.post(f"/invoices/{self.inv.pk}/share/revoke/")
+        self.assertTrue(AuditLog.objects.filter(action="SHARE_REVOKE", object_id=str(self.inv.id)).exists())
+
+    def test_cross_tenant_cannot_share_or_revoke(self):
+        token = self._create()
+        t2, u2 = make_tenant_user("other")
+        c2 = Client(); c2.force_login(u2)
+        self.assertEqual(c2.post(f"/invoices/{self.inv.pk}/share/create/").status_code, 404)
+        self.assertEqual(c2.post(f"/invoices/{self.inv.pk}/share/revoke/").status_code, 404)
+        self.assertEqual(c2.post(f"/invoices/{self.inv.pk}/share/regenerate/").status_code, 404)
+        self.inv.refresh_from_db(); self.assertEqual(self.inv.share_token, token)
+
+    def test_customer_role_403(self):
+        t3, u3 = make_tenant_user("cust", role="Customer")
+        # same tenant, customer role
+        Membership.objects.create(user=u3, tenant=self.t, role="Customer")
+        c = Client(); c.force_login(u3)
+        # membership picked may be either tenant; force single membership in self.t
+        Membership.objects.filter(user=u3).exclude(tenant=self.t).delete()
+        self.assertEqual(c.post(f"/invoices/{self.inv.pk}/share/create/").status_code, 403)
+        self.inv.refresh_from_db(); self.assertIsNone(self.inv.share_token)
+
+    def test_unauthenticated_cannot_create_share(self):
+        self.client.logout()
+        r = self.client.post(f"/invoices/{self.inv.pk}/share/create/")
+        self.assertEqual(r.status_code, 302)  # redirect to login
+        self.inv.refresh_from_db(); self.assertIsNone(self.inv.share_token)
+
+    def test_detail_and_list_show_share_controls(self):
+        r = self.client.get(f"/invoices/{self.inv.pk}/")
+        self.assertContains(r, "Create share link")
+        token = self._create()
+        r = self.client.get(f"/invoices/{self.inv.pk}/")
+        self.assertContains(r, "Copy share link")
+        self.assertContains(r, f"/share/invoice/{token}/")
+        self.assertContains(self.client.get("/invoices/"), "Copy share link")

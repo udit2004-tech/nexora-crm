@@ -91,4 +91,9 @@ urlpatterns = [
     # weekly feature 2026-12-19: WhatsApp click-to-chat (wa.me, no API key)
     path("leads/<int:pk>/whatsapp/", views.lead_whatsapp, name="lead_whatsapp"),
     path("contacts/<int:pk>/whatsapp/", views.contact_whatsapp, name="contact_whatsapp"),
+    # weekly feature 2026-12-28: invoice share link (public read-only view)
+    path("invoices/<int:pk>/share/create/", views.invoice_share_action, {"action": "create"}, name="invoice_share_create"),
+    path("invoices/<int:pk>/share/regenerate/", views.invoice_share_action, {"action": "regenerate"}, name="invoice_share_regenerate"),
+    path("invoices/<int:pk>/share/revoke/", views.invoice_share_action, {"action": "revoke"}, name="invoice_share_revoke"),
+    path("share/invoice/<str:token>/", views.invoice_share_public, name="invoice_share_public"),
 ]
