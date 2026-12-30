@@ -5,9 +5,13 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-change-me-nexora")
 # Local dev (no RENDER env): DEBUG defaults True. On Render / production env: defaults False.
-DEBUG = os.environ.get("DEBUG", "False" if os.environ.get("RENDER") else "True") == "True"
+DEBUG = os.environ.get("DEBUG", "False" if (os.environ.get("RENDER") or os.environ.get("VERCEL")) else "True") == "True"
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()]
+if os.environ.get("VERCEL"):
+    ALLOWED_HOSTS += [".vercel.app"]
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
+if os.environ.get("VERCEL"):
+    CSRF_TRUSTED_ORIGINS += ["https://*.vercel.app"]
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
 INSTALLED_APPS = [
@@ -44,7 +48,7 @@ if _db_url.startswith("postgres"):
         "NAME": p.path.lstrip("/"), "USER": p.username, "PASSWORD": p.password,
         "HOST": p.hostname, "PORT": p.port or 5432}}
 else:
-    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "/tmp/nexora.db" if os.environ.get("VERCEL") else BASE_DIR / "db.sqlite3"}}
 # Redis / Celery: graceful fallback when Redis absent (tasks run eagerly in dev)
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://127.0.0.1:6379/0")
 CELERY_RESULT_BACKEND = CELERY_BROKER_URL
