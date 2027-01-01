@@ -1,0 +1,14 @@
+.venv/
+venv/
+__pycache__/
+.env
+*.db
+*.sqlite3
+media/
+uploads/
+staticfiles/
+.git/
+tests/
+crm/test_*.py
+crm/tests.py
+*.pyc
