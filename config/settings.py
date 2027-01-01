@@ -1,17 +1,78 @@
 import os
+import secrets
+import sys
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
+
 load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
-SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-change-me-nexora")
-# Local dev (no RENDER env): DEBUG defaults True. On Render / production env: defaults False.
-DEBUG = os.environ.get("DEBUG", "False" if (os.environ.get("RENDER") or os.environ.get("VERCEL")) else "True") == "True"
-ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()]
+
+def _env_bool(name, default=False):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+# NX-04: fail closed. DEBUG is off unless explicitly enabled for local dev;
+# production (DEBUG off) requires a strong unique SECRET_KEY and explicit
+# ALLOWED_HOSTS. The test runner gets an ephemeral key so CI needs no secret.
+DEBUG = _env_bool("DEBUG", False)
+_RUNNING_TESTS = "test" in sys.argv
+_KNOWN_DEV_KEYS = {"dev-secret-change-me-nexora", "change-me-in-production",
+                   "change-me-to-a-long-random-secret"}
+SECRET_KEY = os.environ.get("SECRET_KEY", "")
+if not SECRET_KEY or SECRET_KEY in _KNOWN_DEV_KEYS or len(SECRET_KEY) < 32:
+    if DEBUG or _RUNNING_TESTS:
+        SECRET_KEY = SECRET_KEY if SECRET_KEY and SECRET_KEY not in _KNOWN_DEV_KEYS else secrets.token_urlsafe(48)
+    else:
+        raise ImproperlyConfigured(
+            "SECRET_KEY must be set to a strong unique value (32+ chars) in production.")
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()]
+if not ALLOWED_HOSTS:
+    if DEBUG or _RUNNING_TESTS:
+        ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
+    else:
+        raise ImproperlyConfigured(
+            "ALLOWED_HOSTS must be set explicitly in production "
+            "(e.g. nexoracrm.pythonanywhere.com).")
 if os.environ.get("VERCEL"):
     ALLOWED_HOSTS += [".vercel.app"]
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 if os.environ.get("VERCEL"):
     CSRF_TRUSTED_ORIGINS += ["https://*.vercel.app"]
+
+# Transport/cookie hardening: secure by default whenever DEBUG is off,
+# each individually env-overridable for a documented reason only.
+SESSION_COOKIE_SECURE = _env_bool("SESSION_COOKIE_SECURE", not DEBUG)
+CSRF_COOKIE_SECURE = _env_bool("CSRF_COOKIE_SECURE", not DEBUG)
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT", not DEBUG and not _RUNNING_TESTS)
+SECURE_HSTS_SECONDS = int(os.environ.get("SECURE_HSTS_SECONDS", "0" if DEBUG else "31536000"))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool("SECURE_HSTS_INCLUDE_SUBDOMAINS", False)
+SECURE_HSTS_PRELOAD = _env_bool("SECURE_HSTS_PRELOAD", False)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+X_FRAME_OPTIONS = "DENY"
+if _env_bool("TRUST_PROXY_SSL_HEADER", bool(os.environ.get("RENDER") or os.environ.get("VERCEL"))):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+TRUST_X_FORWARDED_FOR = _env_bool("TRUST_X_FORWARDED_FOR", False)
+CONTENT_SECURITY_POLICY = os.environ.get("CONTENT_SECURITY_POLICY", (
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    "font-src 'self' data:; connect-src 'self'; object-src 'none'; "
+    "base-uri 'self'; form-action 'self' https://wa.me; frame-ancestors 'none'"))
+CSP_REPORT_ONLY = _env_bool("CSP_REPORT_ONLY", False)
+WEBHOOK_ALLOW_PRIVATE = _env_bool("WEBHOOK_ALLOW_PRIVATE", False)
+# NX-10 rate limits: action -> (max attempts, window seconds), env-tunable.
+RATE_LIMITS = {
+    "login": (int(os.environ.get("RATE_LIMIT_LOGIN", "10")), 300),
+    "register": (int(os.environ.get("RATE_LIMIT_REGISTER", "10")), 3600),
+    "capture": (int(os.environ.get("RATE_LIMIT_CAPTURE", "20")), 3600),
+}
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
 INSTALLED_APPS = [
@@ -29,6 +90,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "crm.middleware.TenantMiddleware",
+    "crm.permissions.PermissionMiddleware",
+    "crm.security.ContentSecurityPolicyMiddleware",
 ]
 ROOT_URLCONF = "config.urls"
 TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates",
@@ -55,8 +118,10 @@ CELERY_RESULT_BACKEND = CELERY_BROKER_URL
 CELERY_TASK_ALWAYS_EAGER = True
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
-    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"}]
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"}]
 LANGUAGE_CODE = "en"
 LANGUAGES = [("en", "English"), ("hi", "Hindi")]
 TIME_ZONE = "Asia/Kolkata"
@@ -90,5 +155,4 @@ REST_FRAMEWORK = {
 # Honest integration status: providers are NOT_CONNECTED until keys are set in .env
 SMS_PROVIDER = {"name": "Twilio (optional)", "configured": bool(os.environ.get("TWILIO_ACCOUNT_SID"))}
 WHATSAPP_PROVIDER = {"name": "WhatsApp Business API (optional)", "configured": bool(os.environ.get("WHATSAPP_TOKEN"))}
-SESSION_COOKIE_HTTPONLY = True
-CSRF_COOKIE_HTTPONLY = False
+CSRF_COOKIE_HTTPONLY = False  # JS forms read the token; SameSite=Lax + Secure in prod
