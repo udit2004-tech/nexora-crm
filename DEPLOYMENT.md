@@ -4,7 +4,7 @@
 ```bash
 ./run.sh        # venv, install, migrate, seed demo, serve http://127.0.0.1:8000
 ```
-Demo logins after `seed_demo`: admin / Admin@123, manager / Manager@123, sales / Sales@123, support / Support@123.
+Demo logins after local `seed_demo`: usernames admin/manager/sales/support; passwords come from `DEMO_<USER>_PASSWORD` env vars or are generated and printed once locally. No known demo passwords exist.
 
 ## Render — free Web Service (exact steps)
 1. Push this folder to a GitHub repo (public or private).
@@ -31,9 +31,17 @@ Demo logins after `seed_demo`: admin / Admin@123, manager / Manager@123, sales /
   need `OPENAI_API_KEY` (paid OpenAI account) — without it the local engine runs.
 
 ## Docker
-`docker compose up --build` (web + Postgres 16 + Redis + Celery worker). Web runs
-migrations + seed_demo + gunicorn on :8000. For production, remove the seed step.
+`docker compose up --build` (web + Postgres 16 + Redis). NOTE: the Celery worker service is commented out — no Celery app exists, so `celery -A config worker` will not start. Web runs
+migrations + gunicorn on :8000 and never seeds demo data. Set a strong `SECRET_KEY` in `.env` first (compose refuses to start without it).
 
 ## Backups
 Postgres `pg_dump` regularly; `media/` is user uploads (logos, documents) — back it up
 with the DB. Audit logs are in the DB (`crm_auditlog`).
+
+## Production environment (required)
+With `DEBUG=False` the app refuses to start unless `SECRET_KEY` is a strong
+unique value (32+ chars) and `ALLOWED_HOSTS` is set explicitly. On
+PythonAnywhere set in the WSGI/env: `DEBUG=False`, `SECRET_KEY=...`,
+`ALLOWED_HOSTS=nexoracrm.pythonanywhere.com`,
+`CSRF_TRUSTED_ORIGINS=https://nexoracrm.pythonanywhere.com`. Secure cookies,
+SSL redirect, HSTS and CSP then apply by default.
