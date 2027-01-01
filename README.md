@@ -8,7 +8,7 @@ Django 5 + Django REST Framework, SQLite for local dev (PostgreSQL via `DATABASE
 - **Branding:** Udit's official NEXORA logo (`crm/static/crm/logo.png`, byte-identical to the image he supplied; favicon is a 64×64 crop of the same image) everywhere; per-company branding in **Settings** (logo upload, tagline, GSTIN, currency, address) shown on invoices/quotations.
 - **Nexora AI — one agent** (`/ai-agent/` + `/api/v1/ai-agent/`): daily briefing, pipeline/invoice/ticket summaries, creates leads & tasks by chatting, summarises customers, drafts emails. Local engine by default; real OpenAI "enhanced" answers only when `OPENAI_API_KEY` is set (labelled, never faked).
 - **Public signup** creates a new tenant + CompanyAdmin; **public lead-capture form** `/capture/<tenant-slug>/` with embed code in Settings; **notifications centre** (bell + unread count); **customer portal** (`/portal/`, own invoices/tickets only); **customers CSV import**; **lead duplicate merge** (audit-logged).
-- **Free-publish ready:** `render.yaml` + `Procfile` + WhiteNoise static serving + `/health/` endpoint. See DEPLOYMENT.md for the exact Render free steps. The live DB starts empty — `seed_demo` is local-only.
+- **Live on PythonAnywhere:** the live host is https://nexoracrm.pythonanywhere.com/, live since 2026-12-19, with Force HTTPS enabled and the free-site extension to 1 Feb 2027. Render, Vercel and Docker are alternative hosts — see DEPLOYMENT.md. The live DB starts empty — `seed_demo` is local-only.
 
 ## Quick start
 ```bash
@@ -16,16 +16,24 @@ Django 5 + Django REST Framework, SQLite for local dev (PostgreSQL via `DATABASE
 ```
 Or manually: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python manage.py migrate && .venv/bin/python manage.py seed_demo && .venv/bin/python manage.py runserver`
 
-## Demo logins (seeded, labelled DEMO data)
-| User | Username | Password | Role |
-|---|---|---|---|
-| admin@nexora.in | admin | Admin@123 | CompanyAdmin |
-| manager@nexora.in | manager | Manager@123 | Manager |
-| sales@nexora.in | sales | Sales@123 | Sales |
-| support@nexora.in | support | Support@123 | Support |
+## Testing
+
+The test suite has 146 tests. Run it with:
+
+```bash
+python manage.py test crm
+```
+
+## Demo logins (local only, labelled DEMO data)
+`seed_demo` refuses to run outside local development (DEBUG on or
+`NEXORA_ALLOW_DEMO_SEED=true`). It creates usernames admin / manager /
+sales / support with passwords from `DEMO_<USER>_PASSWORD` env vars, or
+randomly generated and printed once in the local command output. There
+are no known demo passwords, and demo users are never seeded in
+production, Docker or Vercel.
 
 ## Modules
-Identity/RBAC, Leads (scoring, duplicates, import/export, bulk, convert), Customers 360°, Sales pipeline/forecast/targets, Products/Inventory/Quotations (real ReportLab PDF, typed e-signature, GST), Orders/Invoices/Payments/Credit notes/Expenses, Tasks/Kanban/Calendar/Projects, Campaigns (console email in dev), Tickets/SLA/Knowledge/CSAT, HR/Attendance/Leave, Workflows/Webhooks (real ping, records HTTP status), Audit log, AI Hub (lead score breakdown, forecast, churn, sentiment heuristic, NL search, email drafts), Reports (CSV + real .xlsx), SaaS Admin (plans, API keys, feature flags), API v1 (see API.md).
+Identity/RBAC, Leads (scoring, duplicates, import/export, bulk, convert), Customers 360°, Sales pipeline/forecast/targets, Products/Inventory/Quotations (real ReportLab PDF, typed e-signature, GST), Orders/Invoices/Payments/Credit notes/Expenses, Tasks/Kanban/Calendar/Projects, Campaigns (console email in dev — messages printed, NOT delivered; SMTP required for real delivery), Tickets/SLA/Knowledge/CSAT, HR/Attendance/Leave, Workflows/Webhooks (admin-only, ping-only with SSRF guard, records HTTP status; event delivery not implemented yet), Audit log, AI Hub (lead score breakdown, forecast, churn, sentiment heuristic, NL search, email drafts), Reports (CSV + real .xlsx), SaaS Admin (plans display-only — limits not enforced; API keys stored only — nx_ keys do not authenticate the API, use /api/v1/token/; feature flags stored only — toggling changes nothing), API v1 (see API.md).
 
 ## WhatsApp click-to-chat (weekly feature, 2026-12-19)
 - **WhatsApp button** on lead detail/list, customer detail (per contact), customers list and contacts list wherever a phone number exists; rows without a phone show a disabled "WhatsApp (no phone)" state with the reason.
@@ -48,14 +56,14 @@ Identity/RBAC, Leads (scoring, duplicates, import/export, bulk, convert), Custom
 - **Honest note:** anyone who has the link can view that one invoice — treat it like the invoice itself and revoke/regenerate if it is forwarded somewhere it should not be. No payment is collected on the shared page.
 
 ## Honest limits
-- SMS / WhatsApp Business API: NOT_CONNECTED until Twilio/WhatsApp keys in `.env` — never fake-sent. (WhatsApp click-to-chat above works without any key.)
+- SMS / WhatsApp Business API: NOT_CONNECTED until keys in `.env`; even with keys set, sending is NOT implemented — no SMS/WhatsApp sending code exists. (WhatsApp click-to-chat above works without any key.)
 - Email: console backend in dev; configure SMTP for production.
 - AI: Nexora AI local engine is pure-Python rules/heuristic, labelled as such. Enhanced answers need a real `OPENAI_API_KEY` (paid OpenAI account). TensorFlow/PyTorch/scikit-learn are an optional extension, not installed.
 - OTP: demo time-based code shown on screen; real SMS OTP needs a provider.
 - React (`frontend/`) and Flutter (`mobile/`) are real starter shells wired to `/api/v1/`, not full apps.
-- Redis/Celery: settings present; tasks run eagerly when Redis is absent. PostgreSQL via `DATABASE_URL`.
+- Celery stub present (crm/celery.py), not wired up — no worker/beat tasks. Background work is synchronous in views. PostgreSQL via `DATABASE_URL`.
 - PWA/desktop: Django templates are responsive; no packaged desktop binary is included.
-- Render free tier: service sleeps after ~15 min idle; free Postgres terms change — verify on Render's current docs.
+- Render free tier (alternative host): service sleeps after ~15 min idle; free Postgres terms change — verify on Render's current docs.
 
 ## Docs
 ARCHITECTURE.md, DATABASE.md (ER diagram), API.md, DEPLOYMENT.md, SECURITY.md, PRODUCTION_CHECKLIST.md
