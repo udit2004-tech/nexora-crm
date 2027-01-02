@@ -1,5 +1,5 @@
 # Architecture
-- **Backend:** Django 5 + DRF, single `crm` app (well-organised models/views/api/ai), Token + Session auth.
+- **Backend:** Django 5.2 LTS + DRF, single `crm` app (well-organised models/views/api/ai), Token + Session auth.
 - **Frontend:** Django templates + premium CSS (dark navy #0B1220, electric blue/violet, light/dark toggle, EN/HI toggle (demo only — only the dashboard heading changes; no translations, no LocaleMiddleware)), Chart.js dashboards. React starter in `frontend/` (Vite + TS, calls /api/v1/) — scaffolding incomplete, no Vite entry/config, does not run as-is. Flutter in `mobile/` likewise has no Android/iOS runners.
 - **Mobile:** Flutter starter in `mobile/` (calls /api/v1/ with Token).
 - **Data:** SQLite dev; PostgreSQL via DATABASE_URL; Redis/Celery NOT wired up (no app/tasks/beat; worker will not start).
