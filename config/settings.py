@@ -166,6 +166,15 @@ if (EMAIL_BACKEND.endswith("smtp.EmailBackend") and not _SMTP_CONFIGURED
         "EMAIL_HOST_PASSWORD are not all set. Set them in the host "
         "environment (never in code), or unset EMAIL_BACKEND.")
 EMAIL_CONFIGURED = EMAIL_BACKEND.endswith("smtp.EmailBackend") and _SMTP_CONFIGURED
+# F-02 (Phase 6F.1): TLS and SSL are mutually exclusive. Reject the
+# combination at startup instead of failing on first send. No test
+# exemption: an invalid production configuration must never pass
+# unnoticed (tests exercise this via subprocess settings import).
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured(
+        "EMAIL_USE_TLS and EMAIL_USE_SSL are mutually exclusive. "
+        "Enable exactly one (TLS for port 587, SSL for port 465), "
+        "or neither for an unencrypted local relay.")
 # Verification is enforced only when mail can actually be delivered
 # (or in DEBUG, where the console backend shows the link). Explicit
 # EMAIL_VERIFICATION_REQUIRED=true/false overrides. Without a mail
