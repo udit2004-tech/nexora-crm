@@ -2,13 +2,13 @@
 
 ![NEXORA CRM logo](crm/static/crm/logo.png)
 
-Django 5.2 LTS + Django REST Framework, SQLite for local dev (PostgreSQL via `DATABASE_URL`), premium dark-navy UI, multi-tenant RBAC, AI in pure Python (explainable, no ML libs required).
+Django 5.2.20 LTS + Django REST Framework, SQLite for local dev (PostgreSQL via `DATABASE_URL`), premium dark-navy UI, multi-tenant RBAC, AI in pure Python (explainable, no ML libs required).
 
 ## What's new in v2
 - **Branding:** Udit's official NEXORA logo (`crm/static/crm/logo.png`, byte-identical to the image he supplied; favicon is a 64×64 crop of the same image) everywhere; per-company branding in **Settings** (logo upload, tagline, GSTIN, currency, address) shown on invoices/quotations.
 - **Nexora AI — one agent** (`/ai-agent/` + `/api/v1/ai-agent/`): daily briefing, pipeline/invoice/ticket summaries, creates leads & tasks by chatting, summarises customers, drafts emails. Local engine by default; real OpenAI "enhanced" answers only when `OPENAI_API_KEY` is set (labelled, never faked).
 - **Public signup** creates a new tenant + CompanyAdmin; **public lead-capture form** `/capture/<tenant-slug>/` with embed code in Settings; **notifications centre** (bell + unread count); **customer portal** (`/portal/`, own invoices/tickets only); **customers CSV import**; **lead duplicate merge** (audit-logged).
-- **Live on PythonAnywhere:** the live host is https://nexoracrm.pythonanywhere.com/, live since 2026-12-19, with Force HTTPS enabled and the free-site extension to 1 Feb 2027. Render, Vercel and Docker are alternative hosts — see DEPLOYMENT.md. The live DB starts empty — `seed_demo` is local-only.
+- **Live on PythonAnywhere:** the live host is https://nexoracrm.pythonanywhere.com/, live since 2026-12-19, with Force HTTPS enabled and the free-site extension to 1 Feb 2027. The current production release was deployed on 2027-01-02 on Django 5.2.20 with migrations 0004 and 0005 applied. Render, Vercel and Docker are alternative hosts — see DEPLOYMENT.md. The live DB starts empty — `seed_demo` is local-only.
 
 ## Quick start
 ```bash
@@ -18,7 +18,7 @@ Or manually: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 ## Testing
 
-The test suite has 146 tests. Run it with:
+The test suite has 162 tests. Run it with:
 
 ```bash
 python manage.py test crm
@@ -57,7 +57,7 @@ Identity/RBAC, Leads (scoring, duplicates, import/export, bulk, convert), Custom
 
 ## Honest limits
 - SMS / WhatsApp Business API: NOT_CONNECTED until keys in `.env`; even with keys set, sending is NOT implemented — no SMS/WhatsApp sending code exists. (WhatsApp click-to-chat above works without any key.)
-- Email: console backend in dev; configure SMTP for production.
+- Email: email-verification and password-reset support is in the code, but SMTP is deferred by the owner and is not configured in production yet, so no email is delivered and verification is not enforced until a mail provider is configured. Without SMTP, the password-reset page says so honestly instead of pretending a link was sent.
 - AI: Nexora AI local engine is pure-Python rules/heuristic, labelled as such. Enhanced answers need a real `OPENAI_API_KEY` (paid OpenAI account). TensorFlow/PyTorch/scikit-learn are an optional extension, not installed.
 - OTP: demo time-based code shown on screen; real SMS OTP needs a provider.
 - React (`frontend/`) and Flutter (`mobile/`) are real starter shells wired to `/api/v1/`, not full apps.
