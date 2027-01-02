@@ -70,6 +70,7 @@ urlpatterns = [
     path("webhooks/<int:pk>/ping/", views.webhook_ping, name="webhook_ping"),
     path("audit/", views.audit_view, name="audit"),
     path("documents/", views.documents_list, name="documents"),
+    path("documents/<int:pk>/download/", views.document_download, name="document_download"),
     path("ai/", views.ai_hub, name="ai"),
     path("ai/sentiment/", views.ai_sentiment, name="ai_sentiment"),
     path("reports/", views.reports_view, name="reports"),
