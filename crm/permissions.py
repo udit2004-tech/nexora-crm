@@ -104,6 +104,7 @@ PUBLIC_URLS = {
     "landing", "register", "login", "logout", "password_reset",
     "password_reset_done", "password_reset_confirm", "password_reset_complete",
     "health", "capture_lead", "invoice_share_public", "set_theme", "set_lang",
+    "verify_email", "verify_email_sent", "verify_email_resend",
 }
 
 # POSTs that are reads/searches or own-account actions, not module writes.
