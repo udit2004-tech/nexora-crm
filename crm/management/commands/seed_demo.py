@@ -1,5 +1,15 @@
-"""Seed DEMO data — every record is labelled DEMO in its name/notes."""
-from django.core.management.base import BaseCommand
+"""Seed DEMO data — local development only (NX-05).
+
+Refuses to run unless DEBUG is on or NEXORA_ALLOW_DEMO_SEED=true is set
+explicitly. Demo passwords come from DEMO_<USER>_PASSWORD env vars or are
+generated randomly and printed once in this local command output; no
+known demo password is baked into the code any more.
+"""
+import os
+import secrets
+
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 from django.contrib.auth.models import User
 from django.utils import timezone
 from decimal import Decimal
@@ -9,15 +19,23 @@ from crm.models import *
 class Command(BaseCommand):
     help = "Seed Nexora Demo tenant + users + DEMO data"
     def handle(self, *args, **o):
+        if not settings.DEBUG and os.environ.get("NEXORA_ALLOW_DEMO_SEED", "").lower() != "true":
+            raise CommandError(
+                "seed_demo is local-only: set DEBUG=True or "
+                "NEXORA_ALLOW_DEMO_SEED=true explicitly to run it.")
+        generated = {}
         tenant, _ = Tenant.objects.get_or_create(name="Nexora Demo", slug="nexora-demo", defaults={"plan": "Pro"})
         users = {}
-        for uname, email, pw, role in [
-            ("admin", "admin@nexora.in", "Admin@123", "CompanyAdmin"),
-            ("manager", "manager@nexora.in", "Manager@123", "Manager"),
-            ("sales", "sales@nexora.in", "Sales@123", "Sales"),
-            ("support", "support@nexora.in", "Support@123", "Support")]:
+        for uname, email, role in [
+            ("admin", "admin@nexora.in", "CompanyAdmin"),
+            ("manager", "manager@nexora.in", "Manager"),
+            ("sales", "sales@nexora.in", "Sales"),
+            ("support", "support@nexora.in", "Support")]:
             u, created = User.objects.get_or_create(username=uname, defaults={"email": email, "first_name": uname.title()})
-            if created: u.set_password(pw); u.save()
+            if created:
+                pw = os.environ.get(f"DEMO_{uname.upper()}_PASSWORD") or secrets.token_urlsafe(12)
+                generated[uname] = pw
+                u.set_password(pw); u.save()
             Profile.objects.get_or_create(user=u)
             Membership.objects.get_or_create(user=u, tenant=tenant, defaults={"role": role})
             users[uname] = u
@@ -26,7 +44,10 @@ class Command(BaseCommand):
         cat, _ = Category.objects.get_or_create(tenant=tenant, name="DEMO Software")
         wh, _ = Warehouse.objects.get_or_create(tenant=tenant, name="DEMO Warehouse")
         if Lead.objects.filter(tenant=tenant).exists():
-            self.stdout.write("Demo data already present — skipping reseed."); return
+            self.stdout.write("Demo data already present — skipping reseed.")
+            for uname, pw in generated.items():
+                self.stdout.write(f"  demo login {uname} / {pw}  (shown once — store it safely)")
+            return
         for name, email, city, src, status in [
             ("DEMO Aarav Sharma", "aarav@demo.in", "Mumbai", "Website", "qualified"),
             ("DEMO Priya Nair", "priya@demo.in", "Delhi", "Referral", "contacted"),
@@ -62,4 +83,6 @@ class Command(BaseCommand):
         plan = SubscriptionPlan.objects.get(name="Pro")
         Subscription.objects.get_or_create(tenant=tenant, defaults={"plan": plan, "renews_on": timezone.now().date() + timedelta(days=30)})
         FeatureFlag.objects.get_or_create(tenant=tenant, key="ai_hub", defaults={"enabled": True})
-        self.stdout.write(self.style.SUCCESS("Seeded Nexora Demo. Logins: admin@nexora.in / Admin@123 (username admin), manager / Manager@123, sales / Sales@123, support / Support@123"))
+        self.stdout.write(self.style.SUCCESS("Seeded Nexora Demo (local only)."))
+        for uname, pw in generated.items():
+            self.stdout.write(f"  demo login {uname} / {pw}  (shown once — store it safely)")
