@@ -1,10 +1,11 @@
 """NEXORA CRM models — multi-tenant, all modules in one well-organised app."""
 from __future__ import annotations
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
-from django.core.validators import MinValueValidator
+from django.core.validators import MinValueValidator, MaxValueValidator
+from django.core.validators import FileExtensionValidator
 import uuid, hashlib
 
 def _qnum(): return f"Q-{uuid.uuid4().hex[:8].upper()}"
@@ -77,6 +78,8 @@ class Lead(TenantScoped):
     notes = models.TextField(blank=True)
     custom_fields = models.JSONField(default=dict, blank=True)
     def __str__(self): return self.name
+    class Meta:
+        indexes = [models.Index(fields=["tenant", "status"]), models.Index(fields=["tenant", "email"])]
 
 class Account(TenantScoped):
     TYPE = [("company","Company"),("individual","Individual")]
@@ -107,6 +110,8 @@ class Deal(TenantScoped):
     territory = models.CharField(max_length=100, blank=True)
     owner = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="deals")
     def __str__(self): return self.title
+    class Meta:
+        indexes = [models.Index(fields=["tenant", "stage"])]
 
 class SalesTarget(TenantScoped):
     user = models.ForeignKey(User, on_delete=models.CASCADE)
@@ -155,8 +160,8 @@ class Quotation(TenantScoped):
     account = models.ForeignKey(Account, null=True, on_delete=models.SET_NULL)
     deal = models.ForeignKey(Deal, null=True, blank=True, on_delete=models.SET_NULL)
     status = models.CharField(max_length=20, choices=STATUS, default="draft")
-    discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
-    gst_pct = models.DecimalField(max_digits=5, decimal_places=2, default=18)
+    discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0, validators=[MinValueValidator(0), MaxValueValidator(100)])
+    gst_pct = models.DecimalField(max_digits=5, decimal_places=2, default=18, validators=[MinValueValidator(0), MaxValueValidator(100)])
     signed_by = models.CharField(max_length=200, blank=True, help_text="Typed e-signature name")
     signed_at = models.DateTimeField(null=True, blank=True)
     def subtotal(self):
@@ -194,28 +199,37 @@ class Invoice(TenantScoped):
     account = models.ForeignKey(Account, null=True, on_delete=models.SET_NULL)
     order = models.ForeignKey(SalesOrder, null=True, blank=True, on_delete=models.SET_NULL)
     subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    gst_pct = models.DecimalField(max_digits=5, decimal_places=2, default=18)
+    gst_pct = models.DecimalField(max_digits=5, decimal_places=2, default=18, validators=[MinValueValidator(0), MaxValueValidator(100)])
     status = models.CharField(max_length=20, choices=STATUS, default="draft")
     due_date = models.DateField(null=True, blank=True)
     # Public share link: presence of an unguessable token = sharing enabled.
     # Revoking clears it (public URL then 404s); regenerating replaces it.
     share_token = models.CharField(max_length=64, null=True, blank=True, unique=True, db_index=True)
-    def gst_amount(self): return self.subtotal * self.gst_pct / Decimal("100")
-    def total(self): return self.subtotal + self.gst_amount()
+    def gst_amount(self): return (self.subtotal * self.gst_pct / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    def total(self): return (self.subtotal + self.gst_amount()).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     def paid_total(self): return sum((p.amount for p in self.payments.all()), Decimal("0"))
-    def outstanding(self): return self.total() - self.paid_total()
+    def credit_total(self): return sum((c.amount for c in self.credit_notes.all()), Decimal("0"))
+    def outstanding(self): return self.total() - self.paid_total() - self.credit_total()
+    def recompute_status(self):
+        # NX-09: status follows money, not the last button pressed.
+        if self.status in ("cancelled",): return
+        if self.outstanding() <= 0 and self.total() > 0: self.status = "paid"
+        elif self.status == "paid": self.status = "sent"
+    class Meta:
+        unique_together = ("tenant", "number")
+        indexes = [models.Index(fields=["tenant", "status"])]
     def __str__(self): return self.number
 
 class Payment(TenantScoped):
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="payments")
-    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))])
     method = models.CharField(max_length=50, default="Bank Transfer")
     reference = models.CharField(max_length=100, blank=True)
     def __str__(self): return f"{self.invoice} {self.amount}"
 
 class CreditNote(TenantScoped):
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="credit_notes")
-    amount = models.DecimalField(max_digits=12, decimal_places=2); reason = models.CharField(max_length=300, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]); reason = models.CharField(max_length=300, blank=True)
     def __str__(self): return f"CN {self.invoice} {self.amount}"
 
 class Expense(TenantScoped):
@@ -319,9 +333,11 @@ class AuditLog(models.Model):
     action = models.CharField(max_length=20); model = models.CharField(max_length=100); object_id = models.CharField(max_length=100, blank=True)
     detail = models.TextField(blank=True); created_at = models.DateTimeField(auto_now_add=True)
     def __str__(self): return f"{self.action} {self.model} {self.object_id}"
+    class Meta:
+        indexes = [models.Index(fields=["tenant", "-created_at"])]
 
 class Document(TenantScoped):
-    title = models.CharField(max_length=300); file = models.FileField(upload_to="attachments/")
+    title = models.CharField(max_length=300); file = models.FileField(upload_to="attachments/", validators=[FileExtensionValidator(["pdf","png","jpg","jpeg","docx","xlsx","csv","txt"])])
     related_lead = models.ForeignKey(Lead, null=True, blank=True, on_delete=models.SET_NULL)
     related_deal = models.ForeignKey(Deal, null=True, blank=True, on_delete=models.SET_NULL)
     version = models.IntegerField(default=1)
@@ -383,7 +399,7 @@ class CompanyProfile(models.Model):
     """Per-tenant branding shown on landing, invoices, quotations and emails."""
     tenant = models.OneToOneField(Tenant, on_delete=models.CASCADE, related_name="branding")
     tagline = models.CharField(max_length=200, default="Sell smarter. Serve better.")
-    logo = models.ImageField(upload_to="branding/", null=True, blank=True)
+    logo = models.ImageField(upload_to="branding/", null=True, blank=True, validators=[FileExtensionValidator(["png","jpg","jpeg","svg"])])
     gstin = models.CharField(max_length=20, blank=True)
     currency = models.CharField(max_length=10, default="INR")
     address = models.TextField(blank=True)
