@@ -72,6 +72,8 @@ RATE_LIMITS = {
     "login": (int(os.environ.get("RATE_LIMIT_LOGIN", "10")), 300),
     "register": (int(os.environ.get("RATE_LIMIT_REGISTER", "10")), 3600),
     "capture": (int(os.environ.get("RATE_LIMIT_CAPTURE", "20")), 3600),
+    "verify_resend": (int(os.environ.get("RATE_LIMIT_VERIFY_RESEND", "5")), 3600),
+    "password_reset": (int(os.environ.get("RATE_LIMIT_PASSWORD_RESET", "5")), 3600),
 }
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
@@ -140,8 +142,38 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LOGIN_URL = "/login/"
 LOGIN_REDIRECT_URL = "/dashboard/"
 LOGOUT_REDIRECT_URL = "/"
-EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")
-DEFAULT_FROM_EMAIL = "NEXORA CRM <noreply@nexora.in>"
+# P6-S-06: SMTP is environment-only; no credentials in code, no real-value
+# defaults. Console backend is a DEBUG-only fallback: in production without
+# SMTP, EMAIL_CONFIGURED is False and reset/verification say so honestly
+# instead of pretending to send. Explicit SMTP backend with missing
+# credentials fails closed at startup (production).
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", True)
+EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", False)
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "30"))
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "NEXORA CRM <noreply@nexora.in>")
+_SMTP_CONFIGURED = bool(EMAIL_HOST and EMAIL_HOST_USER and EMAIL_HOST_PASSWORD)
+EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", (
+    "django.core.mail.backends.smtp.EmailBackend" if _SMTP_CONFIGURED
+    else "django.core.mail.backends.console.EmailBackend"))
+if (EMAIL_BACKEND.endswith("smtp.EmailBackend") and not _SMTP_CONFIGURED
+        and not DEBUG and not _RUNNING_TESTS):
+    raise ImproperlyConfigured(
+        "EMAIL_BACKEND is SMTP but EMAIL_HOST/EMAIL_HOST_USER/"
+        "EMAIL_HOST_PASSWORD are not all set. Set them in the host "
+        "environment (never in code), or unset EMAIL_BACKEND.")
+EMAIL_CONFIGURED = EMAIL_BACKEND.endswith("smtp.EmailBackend") and _SMTP_CONFIGURED
+# Verification is enforced only when mail can actually be delivered
+# (or in DEBUG, where the console backend shows the link). Explicit
+# EMAIL_VERIFICATION_REQUIRED=true/false overrides. Without a mail
+# channel, new accounts are marked unverified but not locked out, and
+# the UI says email is not configured.
+EMAIL_VERIFICATION_REQUIRED = _env_bool(
+    "EMAIL_VERIFICATION_REQUIRED", EMAIL_CONFIGURED or DEBUG)
+EMAIL_VERIFICATION_MAX_AGE = int(os.environ.get("EMAIL_VERIFICATION_MAX_AGE", str(3 * 24 * 3600)))
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework.authentication.SessionAuthentication",
