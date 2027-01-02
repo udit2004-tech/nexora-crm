@@ -1,5 +1,19 @@
 # Changelog
 
+## Phase 6 — Django 5.2 LTS upgrade — 2027-01-02
+
+- Upgraded Django 5.1 → 5.2.20 (LTS, security support until April 2028).
+  No code changes were needed: no removed/deprecated APIs are used.
+- Upgraded reportlab 4.2.5 → 4.4.4: 4.2.5 touches deprecated
+  `ast.NameConstant` (removed in Python 3.14) and fails the suite when
+  warnings are errors; 4.4.4 is clean.
+- Test suite: 146/146 pass on Django 5.2.20, including with
+  `-W error::DeprecationWarning`.
+- `manage.py check --deploy` (test secret): 0 errors, 3 pre-existing
+  warnings (HSTS include-subdomains/preload deliberately off on the
+  shared pythonanywhere.com subdomain; test-key length warning only).
+- `makemigrations --check --dry-run`: no changes detected.
+
 ## Phase 5 — 2027-01-01
 
 - Added MIT License (LICENSE).
