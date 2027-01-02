@@ -1,6 +1,7 @@
 """NEXORA CRM web views — every button performs its real action."""
 import csv, io, json, secrets, urllib.request, urllib.error
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from django.db import transaction
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login, logout, authenticate
 from django.contrib.auth.decorators import login_required
@@ -21,6 +22,10 @@ from .utils import *
 from . import ai
 from .whatsapp import normalize_phone, build_wa_url, render_whatsapp_templates, TEMPLATE_LABELS
 from . import excel_import
+from .permissions import can
+from .security import (WebhookURLError, ping_webhook, rate_limit_clear,
+                       rate_limit_exceeded, rate_limit_hit, validate_webhook_url)
+from django.views.decorators.clickjacking import xframe_options_exempt
 
 # ---------- helpers ----------
 def tenant_qs(request, model):
@@ -34,10 +39,15 @@ def _paginate(request, qs, n=20):
     from django.core.paginator import Paginator
     return Paginator(qs, n).get_page(request.GET.get("page"))
 
+def _csv_cell(v):
+    # NX-20: neutralise formula injection (= + - @, tab/CR prefix).
+    s = str(v)
+    if s[:1] in ("=", "+", "-", "@", "\t", "\r"): s = "'" + s
+    return s
 def _csv_response(filename, header, rows):
     r = HttpResponse(content_type="text/csv"); r["Content-Disposition"] = f'attachment; filename="{filename}"'
-    w = csv.writer(r); w.writerow(header)
-    for row in rows: w.writerow(row)
+    w = csv.writer(r); w.writerow([_csv_cell(h) for h in header])
+    for row in rows: w.writerow([_csv_cell(c) for c in row])
     return r
 
 def _generic_list(request, model, template, form_class=None, search_fields=(), filter_params=()):
@@ -53,7 +63,7 @@ def _generic_list(request, model, template, form_class=None, search_fields=(), f
     sort = request.GET.get("sort")
     if sort in ("name","-name","-created_at","created_at"): qs = qs.order_by(sort)
     ctx = {"objects": _paginate(request, qs), "q": q, "model_name": model.__name__}
-    if form_class: ctx["form"] = form_class()
+    if form_class: ctx["form"] = form_class(tenant=user_tenant(request))
     return render(request, template, ctx)
 
 # ---------- public / auth ----------
@@ -62,6 +72,8 @@ def landing(request):
     return render(request, "crm/landing.html")
 
 def register_view(request):
+    if request.method == "POST" and rate_limit_hit(request, "register"):
+        return HttpResponse("Too many registration attempts. Please try again later.", status=429)
     if request.method == "POST":
         form = RegisterForm(request.POST)
         if form.is_valid():
@@ -83,25 +95,34 @@ def register_view(request):
 
 def login_view(request):
     if request.method == "POST":
+        username = request.POST.get("username", "")
+        if rate_limit_exceeded(request, "login", username):
+            return HttpResponse("Too many failed login attempts. Please try again later.", status=429)
         form = AuthenticationForm(request, data=request.POST)
         if form.is_valid():
-            login(request, form.get_user()); return redirect("dashboard")
+            rate_limit_clear(request, "login", username)
+            login(request, form.get_user())
+            # Customer-role users belong in the portal, not the dashboard.
+            return redirect("customer_portal" if user_role(request) == "Customer" else "dashboard")
+        rate_limit_hit(request, "login", username)
         messages.error(request, "Invalid username or password.")
     else: form = AuthenticationForm()
     return render(request, "crm/login.html", {"form": form})
 
+@require_POST
 def logout_view(request):
     logout(request); return redirect("landing")
 
+@login_required
 def otp_demo(request):
-    """Demo OTP: time-based 6-digit code shown on screen, labelled DEMO. Real SMS needs Twilio keys."""
+    """Demo OTP only (NX-06): shows how a code flow looks, verifies nothing
+    real, and NEVER sets mfa_enabled. Real MFA (TOTP) is a separate,
+    separately approved implementation — this page must not claim it."""
     import hashlib
     code = hashlib.sha256(f"{request.user.id or 0}-{timezone.now().strftime('%Y%m%d%H%M')}".encode()).hexdigest()[:6].upper()
     if request.method == "POST":
         if request.POST.get("code","").strip().upper() == code:
-            messages.success(request, "OTP verified (demo). MFA flag enabled on your membership.")
-            m = getattr(request, "membership", None)
-            if m: m.mfa_enabled = True; m.save()
+            messages.info(request, "Demo code matched. This is a demo only — MFA is NOT enabled on your account.")
             return redirect("profile")
         messages.error(request, "Wrong code — try again (code changes every minute).")
     return render(request, "crm/otp.html", {"code": code})
@@ -115,12 +136,17 @@ def profile_view(request):
         messages.success(request, "Profile saved."); return redirect("profile")
     return render(request, "crm/profile.html", {"profile": p})
 
+def _safe_back(request, default="/dashboard/"):
+    from django.utils.http import url_has_allowed_host_and_scheme
+    ref = request.META.get("HTTP_REFERER", default)
+    return ref if url_has_allowed_host_and_scheme(ref, allowed_hosts={request.get_host()}) else default
 def set_theme(request):
     request.session["theme"] = "light" if request.session.get("theme","dark")=="dark" else "dark"
-    return redirect(request.META.get("HTTP_REFERER","/dashboard/"))
+    return redirect(_safe_back(request))
 def set_lang(request):
+    # NX-17: honest label lives in base.html — this only flips one dashboard word.
     request.session["lang"] = "hi" if request.session.get("lang","en")=="en" else "en"
-    return redirect(request.META.get("HTTP_REFERER","/dashboard/"))
+    return redirect(_safe_back(request))
 
 # ---------- dashboard ----------
 def _dashboard_insights(t, leads, deals, invoices, tickets, tasks):
@@ -152,7 +178,7 @@ def dashboard(request):
     invoices = tenant_qs(request, Invoice); tickets = tenant_qs(request, Ticket); tasks = tenant_qs(request, Task)
     won = deals.filter(stage="closed_won")
     revenue = won.aggregate(s=Sum("value"))["s"] or 0
-    outstanding = sum((inv.outstanding() for inv in invoices), Decimal("0"))
+    outstanding = sum((inv.outstanding() for inv in invoices.prefetch_related("payments", "credit_notes")), Decimal("0"))
     forecast, forecast_note = ai.forecast_next_month(deals)
     funnel = {s: deals.filter(stage=s).count() for s, _ in PIPELINE_STAGES}
     monthly = {}
@@ -188,10 +214,12 @@ def global_search(request):
     q = request.GET.get("q","").strip()
     ctx = {"q": q}
     if q:
-        ctx.update({"leads": tenant_qs(request, Lead).filter(Q(name__icontains=q)|Q(email__icontains=q)|Q(company__icontains=q))[:10],
-            "accounts": tenant_qs(request, Account).filter(name__icontains=q)[:10],
-            "deals": tenant_qs(request, Deal).filter(title__icontains=q)[:10],
-            "tickets": tenant_qs(request, Ticket).filter(title__icontains=q)[:10]})
+        empty = Lead.objects.none()
+        ctx.update({
+            "leads": tenant_qs(request, Lead).filter(Q(name__icontains=q)|Q(email__icontains=q)|Q(company__icontains=q))[:10] if can(request, "leads") else empty,
+            "accounts": tenant_qs(request, Account).filter(name__icontains=q)[:10] if can(request, "customers") else Account.objects.none(),
+            "deals": tenant_qs(request, Deal).filter(title__icontains=q)[:10] if can(request, "deals") else Deal.objects.none(),
+            "tickets": tenant_qs(request, Ticket).filter(title__icontains=q)[:10] if can(request, "tickets") else Ticket.objects.none()})
     return render(request, "crm/search.html", ctx)
 
 # ---------- leads ----------
@@ -201,7 +229,7 @@ def leads_list(request):
 
 @login_required
 def lead_create(request):
-    form = LeadForm(request.POST or None)
+    form = LeadForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         t = user_tenant(request)
         if not t: messages.error(request, "No workspace."); return redirect("leads")
@@ -234,6 +262,8 @@ def lead_detail(request, pk):
 def lead_bulk(request):
     ids = request.POST.getlist("ids"); action = request.POST.get("action")
     qs = tenant_qs(request, Lead).filter(pk__in=ids)
+    if action == "delete" and not can(request, "leads", "delete"):
+        return HttpResponse("Deleting leads requires a Manager or Admin role.", status=403)
     if action == "delete": n, _ = qs.delete(); messages.success(request, f"Deleted {n} lead(s).")
     elif action in dict(LEAD_STATUS):
         n = qs.update(status=action); messages.success(request, f"Updated {n} lead(s) to {action}.")
@@ -244,14 +274,20 @@ def lead_bulk(request):
     return redirect("leads")
 
 @login_required
+@require_POST
 def lead_convert(request, pk):
+    # NX-13: POST-only, idempotent, no invented deal value.
     lead = get_object_or_404(tenant_qs(request, Lead), pk=pk)
-    acc, _ = Account.objects.get_or_create(tenant=lead.tenant, name=lead.company or lead.name, defaults={"type":"company","city":lead.city})
-    Contact.objects.get_or_create(tenant=lead.tenant, account=acc, name=lead.name, defaults={"email":lead.email,"phone":lead.phone})
-    deal = Deal.objects.create(tenant=lead.tenant, title=f"{lead.company or lead.name} — Opportunity", account=acc, lead=lead, value=50000, probability=25, owner=request.user)
-    lead.status = "converted"; lead.score, _ = ai.score_lead(lead); lead.save()
-    audit(request, "UPDATE", "Lead", lead.id, "converted to account+deal")
-    messages.success(request, f"Lead converted: account '{acc.name}' and deal '{deal.title}' created.")
+    if lead.status == "converted" and Deal.objects.filter(tenant=lead.tenant, lead=lead).exists():
+        messages.info(request, "Lead was already converted — no duplicate account/deal created.")
+        return redirect("lead_detail", pk=pk)
+    with transaction.atomic():
+        acc, _ = Account.objects.get_or_create(tenant=lead.tenant, name=lead.company or lead.name, defaults={"type":"company","city":lead.city})
+        Contact.objects.get_or_create(tenant=lead.tenant, account=acc, name=lead.name, defaults={"email":lead.email,"phone":lead.phone})
+        deal = Deal.objects.create(tenant=lead.tenant, title=f"{lead.company or lead.name} — Opportunity", account=acc, lead=lead, value=0, probability=25, owner=request.user)
+        lead.status = "converted"; lead.score, _ = ai.score_lead(lead); lead.save()
+        audit(request, "UPDATE", "Lead", lead.id, "converted to account+deal")
+    messages.success(request, f"Lead converted: account '{acc.name}' and deal '{deal.title}' created (deal value 0 — set a real value on the deal).")
     return redirect("lead_detail", pk=pk)
 
 # ---------- Excel / CSV import (weekly feature 2026-12-21) ----------
@@ -367,10 +403,10 @@ def customers_list(request):
     for acc in page:  # first contact with a phone drives the row's WhatsApp button
         acc.wa_contact = next((c for c in acc.contacts.all() if c.phone), None)
     return render(request, "crm/customers.html",
-                  {"objects": page, "q": q, "model_name": "Account", "form": AccountForm()})
+                  {"objects": page, "q": q, "model_name": "Account", "form": AccountForm(tenant=user_tenant(request))})
 @login_required
 def customer_create(request):
-    form = AccountForm(request.POST or None)
+    form = AccountForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         a = form.save(commit=False); a.tenant = user_tenant(request); a.save()
         audit(request,"CREATE","Account",a.id,a.name); messages.success(request, f"Customer {a.name} created."); return redirect("customers")
@@ -460,7 +496,7 @@ def deals_list(request):
     return _generic_list(request, Deal, "crm/deals.html", DealForm, ("title","territory"), ("stage",))
 @login_required
 def deal_create(request):
-    form = DealForm(request.POST or None)
+    form = DealForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         d = form.save(commit=False); d.tenant = user_tenant(request); d.owner = request.user
         d.probability = ai.conversion_probability(d); d.save()
@@ -497,7 +533,7 @@ def products_list(request):
     return _generic_list(request, Product, "crm/products.html", ProductForm, ("name","sku"), ())
 @login_required
 def product_create(request):
-    form = ProductForm(request.POST or None)
+    form = ProductForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         p = form.save(commit=False); p.tenant = user_tenant(request); p.save()
         messages.success(request, f"Product {p.name} created."); return redirect("products")
@@ -507,7 +543,7 @@ def quotations_list(request):
     return _generic_list(request, Quotation, "crm/quotations.html", QuotationForm, ("number",), ("status",))
 @login_required
 def quotation_create(request):
-    form = QuotationForm(request.POST or None)
+    form = QuotationForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         q = form.save(commit=False); q.tenant = user_tenant(request); q.save()
         messages.success(request, f"Quotation {q.number} created — add items from its detail page."); return redirect("quotation_detail", pk=q.pk)
@@ -559,7 +595,7 @@ def invoices_list(request):
     return _generic_list(request, Invoice, "crm/invoices.html", InvoiceForm, ("number",), ("status",))
 @login_required
 def invoice_create(request):
-    form = InvoiceForm(request.POST or None)
+    form = InvoiceForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         inv = form.save(commit=False); inv.tenant = user_tenant(request); inv.save()
         messages.success(request, f"Invoice {inv.number} created — total {inv.total()} (incl. GST {inv.gst_amount()})."); return redirect("invoices")
@@ -567,13 +603,28 @@ def invoice_create(request):
 @login_required
 def invoice_detail(request, pk):
     inv = get_object_or_404(tenant_qs(request, Invoice), pk=pk)
-    if request.method == "POST" and request.POST.get("pay"):
-        Payment.objects.create(tenant=inv.tenant, invoice=inv, amount=request.POST.get("amount") or 0, method=request.POST.get("method","Bank Transfer"), reference=request.POST.get("reference",""))
-        if inv.outstanding() <= 0: inv.status = "paid"; inv.save()
-        messages.success(request, "Payment recorded."); return redirect("invoice_detail", pk=pk)
-    if request.method == "POST" and request.POST.get("credit"):
-        CreditNote.objects.create(tenant=inv.tenant, invoice=inv, amount=request.POST.get("amount") or 0, reason=request.POST.get("reason",""))
-        messages.success(request, "Credit note created."); return redirect("invoice_detail", pk=pk)
+    if request.method == "POST" and (request.POST.get("pay") or request.POST.get("credit")) and inv.status == "cancelled":
+        messages.error(request, "This invoice is cancelled — payments and credit notes are not accepted.")
+    elif request.method == "POST" and request.POST.get("pay"):
+        try: amt = Decimal(str(request.POST.get("amount") or "0"))
+        except InvalidOperation: amt = Decimal("0")
+        if amt <= 0: messages.error(request, "Payment amount must be greater than 0.")
+        elif amt > inv.outstanding(): messages.error(request, f"Payment of {amt} exceeds outstanding {inv.outstanding()} — overpayment is not accepted.")
+        else:
+            with transaction.atomic():
+                Payment.objects.create(tenant=inv.tenant, invoice=inv, amount=amt, method=request.POST.get("method","Bank Transfer"), reference=request.POST.get("reference",""))
+                inv.recompute_status(); inv.save()
+            messages.success(request, "Payment recorded."); return redirect("invoice_detail", pk=pk)
+    elif request.method == "POST" and request.POST.get("credit"):
+        try: amt = Decimal(str(request.POST.get("amount") or "0"))
+        except InvalidOperation: amt = Decimal("0")
+        if amt <= 0: messages.error(request, "Credit note amount must be greater than 0.")
+        elif amt > inv.outstanding(): messages.error(request, f"Credit note of {amt} exceeds outstanding {inv.outstanding()}.")
+        else:
+            with transaction.atomic():
+                CreditNote.objects.create(tenant=inv.tenant, invoice=inv, amount=amt, reason=request.POST.get("reason",""))
+                inv.recompute_status(); inv.save()
+            messages.success(request, "Credit note created."); return redirect("invoice_detail", pk=pk)
     share_url = request.build_absolute_uri(f"/share/invoice/{inv.share_token}/") if inv.share_token else None
     return render(request, "crm/invoice_detail.html", {"inv": inv, "share_url": share_url})
 
@@ -636,8 +687,8 @@ def invoice_qr(request, pk):
 @login_required
 def finance_reports(request):
     invs = tenant_qs(request, Invoice)
-    total_rev = sum((i.total() for i in invs.filter(status="paid")), Decimal("0"))
-    outstanding = sum((i.outstanding() for i in invs), Decimal("0"))
+    total_rev = sum((i.paid_total() - i.credit_total() for i in invs.filter(status="paid")), Decimal("0"))  # cash received, net of credits
+    outstanding = sum((i.outstanding() for i in invs.prefetch_related("payments", "credit_notes")), Decimal("0"))
     expenses = tenant_qs(request, Expense).aggregate(s=Sum("amount"))["s"] or 0
     ageing = {"0-30d": 0, "31-60d": 0, "60+d": 0}
     for i in invs:
@@ -653,7 +704,7 @@ def tasks_list(request):
     return _generic_list(request, Task, "crm/tasks.html", TaskForm, ("title",), ("status",))
 @login_required
 def task_create(request):
-    form = TaskForm(request.POST or None)
+    form = TaskForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         t = form.save(commit=False); t.tenant = user_tenant(request); t.assigned_to = request.user; t.save()
         messages.success(request, "Task created."); return redirect("tasks")
@@ -678,7 +729,7 @@ def projects_list(request):
     if request.method == "POST":
         Project.objects.create(tenant=user_tenant(request), name=request.POST.get("name"), description=request.POST.get("description",""))
         messages.success(request, "Project created."); return redirect("projects")
-    return render(request, "crm/projects.html", {"objects": tenant_qs(request, Project)})
+    return render(request, "crm/projects.html", {"objects": _paginate(request, tenant_qs(request, Project))})
 
 # ---------- comms / marketing ----------
 @login_required
@@ -686,7 +737,7 @@ def campaigns_list(request):
     return _generic_list(request, Campaign, "crm/campaigns.html", CampaignForm, ("name",), ("status",))
 @login_required
 def campaign_create(request):
-    form = CampaignForm(request.POST or None)
+    form = CampaignForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         c = form.save(commit=False); c.tenant = user_tenant(request); c.save()
         messages.success(request, "Campaign created as draft."); return redirect("campaigns")
@@ -695,17 +746,31 @@ def campaign_create(request):
 @require_POST
 def campaign_send(request, pk):
     c = get_object_or_404(tenant_qs(request, Campaign), pk=pk)
+    if c.status == "sent":
+        messages.info(request, "Campaign was already sent — create a new campaign to send again."); return redirect("campaigns")
+    if c.audience not in ("all_leads", "all_customers"):
+        messages.error(request, "Campaign audience is invalid — set it to all_leads or all_customers."); return redirect("campaigns")
+    if c.template is None:
+        messages.error(request, "Choose an email template before sending."); return redirect("campaigns")
     targets = tenant_qs(request, Lead) if c.audience == "all_leads" else tenant_qs(request, Contact)
-    sent = 0
+    # NX-11: console backend only prints to server console — never claim delivery.
+    is_console = "console" in (settings.EMAIL_BACKEND or "")
+    sent = 0; attempted = 0; seen = set(); skipped = 0
     for tgt in targets:
-        email = getattr(tgt, "email", "")
-        if not email: continue
-        send_mail(c.template.subject if c.template else c.name, c.template.body if c.template else c.name,
+        email = (getattr(tgt, "email", "") or "").strip().lower()
+        if not email or email in seen: skipped += 1; continue
+        seen.add(email)
+        attempted += 1
+        ok = send_mail(c.template.subject if c.template else c.name, c.template.body if c.template else c.name,
                   settings.DEFAULT_FROM_EMAIL, [email], fail_silently=True)
-        CommunicationLog.objects.create(tenant=c.tenant, channel="email", to=email, subject=c.template.subject if c.template else c.name, status="sent (console backend in dev)")
-        sent += 1
+        status = "logged (console backend — not delivered by email)" if is_console else ("sent" if ok else "failed")
+        CommunicationLog.objects.create(tenant=c.tenant, channel="email", to=email, subject=c.template.subject if c.template else c.name, status=status)
+        if not is_console and ok: sent += 1
     c.status = "sent"; c.sent_count = sent; c.save()
-    messages.success(request, f"Campaign sent to {sent} recipient(s) via console email backend (dev). Check server console for the messages.")
+    if is_console:
+        messages.warning(request, f"Campaign attempted to {attempted} recipient(s) on the console email backend — messages were printed to the server console, NOT delivered. Configure SMTP to send real email.")
+    else:
+        messages.success(request, f"Campaign sent to {sent} of {attempted} recipient(s).")
     return redirect("campaigns")
 @login_required
 def templates_list(request):
@@ -723,7 +788,7 @@ def tickets_list(request):
     return _generic_list(request, Ticket, "crm/tickets.html", TicketForm, ("title",), ("status","priority"))
 @login_required
 def ticket_create(request):
-    form = TicketForm(request.POST or None)
+    form = TicketForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         tk = form.save(commit=False); tk.tenant = user_tenant(request)
         tk.sla_due = timezone.now() + timedelta(hours=24 if tk.priority in ("high","urgent") else 72); tk.save()
@@ -743,7 +808,7 @@ def knowledge_list(request):
     if request.method == "POST":
         KnowledgeArticle.objects.create(tenant=user_tenant(request), title=request.POST.get("title"), body=request.POST.get("body",""), category=request.POST.get("category",""))
         messages.success(request, "Article published."); return redirect("knowledge")
-    return render(request, "crm/knowledge.html", {"objects": tenant_qs(request, KnowledgeArticle)})
+    return render(request, "crm/knowledge.html", {"objects": _paginate(request, tenant_qs(request, KnowledgeArticle))})
 @login_required
 def feedback_view(request):
     if request.method == "POST":
@@ -767,7 +832,7 @@ def hr_view(request):
     if request.method == "POST" and request.POST.get("new_employee"):
         Employee.objects.create(tenant=user_tenant(request), user=request.user, name=request.POST.get("name"), designation=request.POST.get("designation",""))
         messages.success(request, "Employee added."); return redirect("hr")
-    return render(request, "crm/hr.html", {"employees": emps, "leaves": leaves, "leave_form": LeaveForm(), "attendance": tenant_qs(request, Attendance).order_by("-date")[:10]})
+    return render(request, "crm/hr.html", {"employees": emps, "leaves": leaves, "leave_form": LeaveForm(tenant=user_tenant(request)), "attendance": tenant_qs(request, Attendance).order_by("-date")[:10]})
 @login_required
 @require_POST
 def leave_decide(request, pk):
@@ -776,7 +841,7 @@ def leave_decide(request, pk):
     return redirect("hr")
 @login_required
 def leave_create(request):
-    form = LeaveForm(request.POST or None)
+    form = LeaveForm(request.POST or None, tenant=user_tenant(request))
     if request.method == "POST" and form.is_valid():
         lv = form.save(commit=False); lv.tenant = user_tenant(request); lv.save()
         messages.success(request, "Leave request submitted."); return redirect("hr")
@@ -786,41 +851,67 @@ def leave_create(request):
 @login_required
 def workflows_list(request):
     if request.method == "POST":
-        form = WorkflowForm(request.POST)
+        form = WorkflowForm(request.POST, tenant=user_tenant(request))
         if form.is_valid():
             w = form.save(commit=False); w.tenant = user_tenant(request); w.save(); messages.success(request, "Workflow rule created and active."); return redirect("workflows")
-    return render(request, "crm/workflows.html", {"objects": tenant_qs(request, WorkflowRule), "form": WorkflowForm()})
+    return render(request, "crm/workflows.html", {"objects": _paginate(request, tenant_qs(request, WorkflowRule)), "form": WorkflowForm(tenant=user_tenant(request))})
 @login_required
 @require_POST
 def webhook_ping(request, pk):
+    """Manual ping only (admin-only via permission matrix). No event
+    delivery exists yet, so nothing here claims a webhook was delivered."""
     wh = get_object_or_404(tenant_qs(request, Webhook), pk=pk)
     try:
-        req = urllib.request.Request(wh.url, data=json.dumps({"event": wh.event, "source": "nexora"}).encode(), headers={"Content-Type":"application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=5) as resp: wh.last_status = resp.status
-    except urllib.error.HTTPError as e: wh.last_status = e.code
-    except Exception: wh.last_status = 0
+        wh.last_status = ping_webhook(wh)
+        messages.info(request, f"Webhook ping attempted — HTTP {wh.last_status} (0 = unreachable). Ping only: event delivery is not implemented yet.")
+    except WebhookURLError as exc:
+        wh.last_status = 0
+        messages.error(request, f"Webhook ping blocked: {exc}")
+    except Exception:
+        wh.last_status = 0
+        messages.info(request, "Webhook ping attempted — HTTP 0 (unreachable).")
     wh.last_ping = timezone.now(); wh.save()
-    messages.info(request, f"Webhook ping attempted — HTTP {wh.last_status} (0 = unreachable).")
     return redirect("workflows")
 @login_required
 def webhooks_create(request):
     if request.method == "POST":
-        Webhook.objects.create(tenant=user_tenant(request), url=request.POST.get("url"), event=request.POST.get("event","lead_created"))
-        messages.success(request, "Webhook added."); return redirect("workflows")
+        url = request.POST.get("url", "")
+        try:
+            validate_webhook_url(url)
+        except WebhookURLError as exc:
+            messages.error(request, str(exc))
+            return redirect("workflows")
+        Webhook.objects.create(tenant=user_tenant(request), url=url, event=request.POST.get("event","lead_created"))
+        messages.success(request, "Webhook added (ping-only; event delivery is not implemented yet).")
+        return redirect("workflows")
     return redirect("workflows")
 @login_required
 def audit_view(request):
     t = user_tenant(request)
-    logs = AuditLog.objects.filter(tenant=t).order_by("-created_at") if t else AuditLog.objects.all().order_by("-created_at")
+    if t:
+        logs = AuditLog.objects.filter(tenant=t).order_by("-created_at")
+    elif request.user.is_superuser:
+        logs = AuditLog.objects.all().order_by("-created_at")
+    else:
+        logs = AuditLog.objects.none()  # NX-03: no tenant, no logs
     return render(request, "crm/audit.html", {"objects": _paginate(request, logs)})
 @login_required
 def documents_list(request):
     if request.method == "POST":
-        form = DocumentForm(request.POST, request.FILES)
+        form = DocumentForm(request.POST, request.FILES, tenant=user_tenant(request))
         if form.is_valid():
             d = form.save(commit=False); d.tenant = user_tenant(request); d.save()
             messages.success(request, f"Document '{d.title}' uploaded to media/attachments/."); return redirect("documents")
-    return render(request, "crm/documents.html", {"objects": tenant_qs(request, Document), "form": DocumentForm()})
+    return render(request, "crm/documents.html", {"objects": _paginate(request, tenant_qs(request, Document)), "form": DocumentForm(tenant=user_tenant(request))})
+
+# ---------- documents download (NX-12) ----------
+@login_required
+def document_download(request, pk):
+    d = get_object_or_404(tenant_qs(request, Document), pk=pk)
+    from django.http import FileResponse
+    resp = FileResponse(d.file.open("rb"), as_attachment=True, filename=d.file.name.split("/")[-1])
+    resp["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 # ---------- AI ----------
 @login_required
@@ -853,7 +944,7 @@ def reports_view(request):
         k = d.created_at.strftime("%Y-%m"); monthly[k] = monthly.get(k, 0) + float(d.value)
     if request.method == "POST" and request.POST.get("schedule"):
         ScheduledReport.objects.create(tenant=user_tenant(request), name=request.POST.get("name"), report_type=request.POST.get("report_type","revenue"), frequency=request.POST.get("frequency","weekly"), email_to=request.POST.get("email_to",""))
-        messages.success(request, "Scheduled report saved (delivery via email backend when configured)."); return redirect("reports")
+        messages.warning(request, "Report request saved. Scheduled email delivery is not implemented yet — nothing will be emailed. Use Reports export for the report now."); return redirect("reports")
     return render(request, "crm/reports.html", {"monthly_labels": list(monthly.keys()), "monthly_values": list(monthly.values()),
         "funnel": {s: deals.filter(stage=s).count() for s,_ in PIPELINE_STAGES},
         "conversion": round(100*leads.filter(status="converted").count()/max(1,leads.count()),1),
@@ -867,7 +958,7 @@ def reports_export(request, kind):
         from openpyxl import Workbook
         wb = Workbook(); ws = wb.active; ws.title = "Deals"
         ws.append(["Deal","Stage","Value","Date"])
-        for d in tenant_qs(request, Deal): ws.append([d.title, d.stage, float(d.value), str(d.created_at.date())])
+        for d in tenant_qs(request, Deal): ws.append([_csv_cell(d.title), _csv_cell(d.stage), float(d.value), str(d.created_at.date())])
         buf = io.BytesIO(); wb.save(buf); buf.seek(0)
         r = HttpResponse(buf.read(), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         r["Content-Disposition"] = 'attachment; filename="deals.xlsx"'; return r
@@ -979,8 +1070,11 @@ def company_settings(request):
     return render(request, "crm/settings.html", {"form": form, "profile": profile, "capture_url": capture_url, "embed": embed})
 
 # ---------- public lead capture ----------
+@xframe_options_exempt
 def capture_lead(request, slug):
     tenant = get_object_or_404(Tenant, slug=slug)
+    if request.method == "POST" and rate_limit_hit(request, "capture", slug):
+        return HttpResponse("Too many submissions. Please try again later.", status=429)
     if request.method == "POST":
         form = CaptureForm(request.POST)
         if form.is_valid():
