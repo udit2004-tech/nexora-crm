@@ -54,6 +54,10 @@ class Profile(models.Model):
     phone = models.CharField(max_length=20, blank=True)
     designation = models.CharField(max_length=100, blank=True)
     otp_secret = models.CharField(max_length=32, blank=True)
+    # P6-S-06: new registrations start unverified; migration 0005
+    # grandfathers existing users as verified so nobody is locked out.
+    email_verified = models.BooleanField(default=False)
+    email_verified_at = models.DateTimeField(null=True, blank=True)
     def __str__(self): return str(self.user)
 
 class TenantScoped(models.Model):
