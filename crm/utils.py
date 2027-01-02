@@ -1,5 +1,5 @@
 from django.contrib.auth.models import User
-from .models import AuditLog, Notification, WorkflowRule, Task
+from .models import AuditLog, Notification, WorkflowRule, Task, Membership
 from django.utils import timezone
 from datetime import timedelta
 
@@ -8,7 +8,7 @@ def user_tenant(request):
 
 def user_role(request):
     m = getattr(request, "membership", None)
-    return m.role if m else ("SuperAdmin" if request.user.is_superuser else "Employee")
+    return m.role if m else ("SuperAdmin" if request.user.is_superuser else None)
 
 def require_role(request, *roles):
     return user_role(request) in roles or request.user.is_superuser
@@ -37,8 +37,12 @@ def run_workflows(tenant, trigger, obj=None):
             Task.objects.create(tenant=tenant, title=f"Follow up: {obj}", priority="High",
                 due_date=timezone.now().date() + timedelta(days=2))
             taken.append("create_task")
-        elif rule.action == "assign_lead":
-            taken.append("assign_lead (assign in Leads list — no manager configured in rule)")
+        elif rule.action == "assign_lead" and obj is not None and hasattr(obj, "assigned_to"):
+            mgr = Membership.objects.filter(tenant=tenant, role="Manager").first()
+            if mgr:
+                obj.assigned_to = mgr.user; obj.save(update_fields=["assigned_to"]); taken.append("assign_lead")
+            else:
+                taken.append("assign_lead (no Manager in workspace — lead left unassigned)")
         elif rule.action == "notify":
             users = User.objects.filter(memberships__tenant=tenant)
             for u in users[:5]:
