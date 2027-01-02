@@ -6,6 +6,7 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login, logout, authenticate
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm, PasswordResetForm
+from django.contrib.auth import views as auth_views
 from django.contrib.auth.models import User
 from django.contrib import messages
 from django.http import HttpResponse, JsonResponse, Http404
@@ -23,6 +24,7 @@ from . import ai
 from .whatsapp import normalize_phone, build_wa_url, render_whatsapp_templates, TEMPLATE_LABELS
 from . import excel_import
 from .permissions import can
+from . import emailing
 from .security import (WebhookURLError, ping_webhook, rate_limit_clear,
                        rate_limit_exceeded, rate_limit_hit, validate_webhook_url)
 from django.views.decorators.clickjacking import xframe_options_exempt
@@ -80,7 +82,9 @@ def register_view(request):
             if User.objects.filter(username=form.cleaned_data["username"]).exists():
                 messages.error(request, "Username already taken."); return render(request, "crm/register.html", {"form": form})
             u = form.save(commit=False); u.set_password(form.cleaned_data["password"]); u.save()
-            Profile.objects.get_or_create(user=u)
+            # P6-S-06: new accounts start unverified (existing users were
+            # grandfathered by migration 0005).
+            Profile.objects.get_or_create(user=u, defaults={"email_verified": False})
             base_slug = slugify(form.cleaned_data["company"]) or f"workspace-{u.id}"
             slug = base_slug; n = 2
             while Tenant.objects.filter(slug=slug).exists():
@@ -88,7 +92,15 @@ def register_view(request):
             tenant = Tenant.objects.create(name=form.cleaned_data["company"], slug=slug)
             CompanyProfile.objects.create(tenant=tenant)
             Membership.objects.create(user=u, tenant=tenant, role="CompanyAdmin")
-            login(request, u); messages.success(request, f"Welcome to NEXORA, {u.first_name or u.username}! Your workspace '{tenant.name}' is ready.")
+            if emailing.verification_required():
+                # No auto-login until the email link is confirmed.
+                emailing.send_verification_email(request, u)
+                return redirect("verify_email_sent")
+            login(request, u)
+            if not emailing.email_delivery_configured():
+                messages.warning(request, "Your workspace is ready. Email is not configured on this server yet, so your email address could not be verified and password-reset email will not work until the owner configures SMTP.")
+            else:
+                messages.success(request, f"Welcome to NEXORA, {u.first_name or u.username}! Your workspace '{tenant.name}' is ready.")
             return redirect("dashboard")
     else: form = RegisterForm()
     return render(request, "crm/register.html", {"form": form})
@@ -100,8 +112,12 @@ def login_view(request):
             return HttpResponse("Too many failed login attempts. Please try again later.", status=429)
         form = AuthenticationForm(request, data=request.POST)
         if form.is_valid():
+            candidate = form.get_user()
+            if emailing.verification_required() and not emailing.is_verified(candidate):
+                messages.error(request, "Please verify your email address first. Use the resend form below if the link has expired.")
+                return render(request, "crm/login.html", {"form": form, "show_resend": True})
             rate_limit_clear(request, "login", username)
-            login(request, form.get_user())
+            login(request, candidate)
             # Customer-role users belong in the portal, not the dashboard.
             return redirect("customer_portal" if user_role(request) == "Customer" else "dashboard")
         rate_limit_hit(request, "login", username)
@@ -112,6 +128,51 @@ def login_view(request):
 @require_POST
 def logout_view(request):
     logout(request); return redirect("landing")
+
+# ---------- email verification (P6-S-06) ----------
+def verify_email_sent(request):
+    return render(request, "crm/verify_sent.html",
+                  {"email_configured": emailing.email_delivery_configured()})
+
+def verify_email_view(request, token):
+    """GET shows a confirm page (mail scanners/prefetch must not burn
+    the link); POST performs the verification."""
+    user = emailing.parse_verification_token(token)
+    if user is None:
+        return render(request, "crm/verify_email.html", {"invalid": True}, status=400)
+    if request.method == "POST":
+        emailing.mark_verified(user)
+        messages.success(request, "Your email address is verified. Please log in.")
+        return redirect("login")
+    return render(request, "crm/verify_email.html", {"invalid": False})
+
+@require_POST
+def verify_email_resend(request):
+    identity = (request.POST.get("identity", "") or "").strip()
+    if rate_limit_hit(request, "verify_resend", identity):
+        return HttpResponse("Too many verification requests. Please try again later.", status=429)
+    user = (User.objects.filter(email__iexact=identity).first()
+            or User.objects.filter(username__iexact=identity).first())
+    # Generic response either way: never reveal whether an account exists.
+    if user is not None and not emailing.is_verified(user):
+        emailing.send_verification_email(request, user)
+    messages.info(request, "If that account exists and is not yet verified, a verification link has been sent.")
+    return redirect("login")
+
+class HonestPasswordResetView(auth_views.PasswordResetView):
+    """P6-S-06: never pretend a reset email was sent when SMTP is not
+    configured in production; say so plainly instead."""
+    template_name = "crm/password_reset.html"
+    def dispatch(self, request, *args, **kwargs):
+        if not emailing.email_delivery_configured() and not settings.DEBUG:
+            return render(request, "crm/password_reset_unavailable.html", status=503)
+        if request.method == "POST" and rate_limit_hit(request, "password_reset", request.POST.get("email", "")):
+            return HttpResponse("Too many password-reset requests. Please try again later.", status=429)
+        return super().dispatch(request, *args, **kwargs)
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["email_configured"] = emailing.email_delivery_configured()
+        return ctx
 
 @login_required
 def otp_demo(request):
@@ -132,7 +193,17 @@ def profile_view(request):
     p, _ = Profile.objects.get_or_create(user=request.user)
     if request.method == "POST":
         p.phone = request.POST.get("phone",""); p.designation = request.POST.get("designation",""); p.save()
-        request.user.first_name = request.POST.get("first_name",""); request.user.email = request.POST.get("email",""); request.user.save()
+        request.user.first_name = request.POST.get("first_name","")
+        new_email = request.POST.get("email","").strip()
+        email_changed = new_email != request.user.email
+        request.user.email = new_email; request.user.save()
+        if email_changed:
+            # P6-S-06: a changed address must be verified again.
+            p.email_verified = False; p.email_verified_at = None; p.save(update_fields=["email_verified", "email_verified_at"])
+            if emailing.verification_required():
+                emailing.send_verification_email(request, request.user)
+                messages.info(request, "Profile saved. A verification link was sent to your new email address.")
+                return redirect("profile")
         messages.success(request, "Profile saved."); return redirect("profile")
     return render(request, "crm/profile.html", {"profile": p})
 
