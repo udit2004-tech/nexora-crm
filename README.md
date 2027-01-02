@@ -2,7 +2,7 @@
 
 ![NEXORA CRM logo](crm/static/crm/logo.png)
 
-Django 5 + Django REST Framework, SQLite for local dev (PostgreSQL via `DATABASE_URL`), premium dark-navy UI, multi-tenant RBAC, AI in pure Python (explainable, no ML libs required).
+Django 5.2 LTS + Django REST Framework, SQLite for local dev (PostgreSQL via `DATABASE_URL`), premium dark-navy UI, multi-tenant RBAC, AI in pure Python (explainable, no ML libs required).
 
 ## What's new in v2
 - **Branding:** Udit's official NEXORA logo (`crm/static/crm/logo.png`, byte-identical to the image he supplied; favicon is a 64×64 crop of the same image) everywhere; per-company branding in **Settings** (logo upload, tagline, GSTIN, currency, address) shown on invoices/quotations.
