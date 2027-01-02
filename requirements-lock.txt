@@ -1,0 +1,37 @@
+# NEXORA CRM dependency lock file
+# Generated 2027-01-02 with pip freeze from requirements.txt in a fresh venv
+# Python 3.12.3, Django 5.2.20. Exact pins incl. transitive dependencies.
+# Install with: pip install -r requirements-lock.txt
+amqp==5.4.2
+asgiref==3.14.0
+billiard==4.3.2
+celery==5.4.0
+charset-normalizer==3.5.3
+click==8.5.1
+click-didyoumean==0.3.1
+click-plugins==1.1.1.2
+click-repl==0.4.1
+Django==5.2.20
+django-filter==24.3
+djangorestframework==3.15.2
+et_xmlfile==2.0.0
+gunicorn==22.0.0
+kombu==5.7.0
+openpyxl==3.1.5
+packaging==26.4
+pillow==13.0.0
+prompt_toolkit==3.0.53
+psycopg==3.2.3
+psycopg-binary==3.2.3
+pypng==0.20220715.0
+python-dateutil==4.0.0
+python-dotenv==1.0.1
+qrcode==7.4.2
+redis==5.0.8
+reportlab==4.4.4
+sqlparse==0.6.1
+typing_extensions==4.16.0
+tzdata==2026.6
+vine==5.1.0
+wcwidth==0.9.7
+whitenoise==6.12.0
