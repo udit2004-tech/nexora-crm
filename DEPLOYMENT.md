@@ -45,3 +45,33 @@ PythonAnywhere set in the WSGI/env: `DEBUG=False`, `SECRET_KEY=...`,
 `ALLOWED_HOSTS=nexoracrm.pythonanywhere.com`,
 `CSRF_TRUSTED_ORIGINS=https://nexoracrm.pythonanywhere.com`. Secure cookies,
 SSL redirect, HSTS and CSP then apply by default.
+
+## Email / SMTP (P6-S-06)
+
+Password-reset and email-verification mail need real SMTP, configured
+**only** through host environment variables (PythonAnywhere: WSGI file
+`os.environ[...]` entries set by the owner; Render/Docker: env settings).
+Never put credentials in code, git, or chat.
+
+Required: `EMAIL_HOST`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`.
+Optional: `EMAIL_PORT` (default 587), `EMAIL_USE_TLS` (default True),
+`EMAIL_USE_SSL`, `DEFAULT_FROM_EMAIL`, `EMAIL_VERIFICATION_REQUIRED`
+(default: on when SMTP is configured).
+
+- **Gmail route:** enable 2-Step Verification on the Google account,
+  create an **App Password** (Google Account → Security → App passwords),
+  then set `EMAIL_HOST=smtp.gmail.com`, `EMAIL_PORT=587`,
+  `EMAIL_USE_TLS=True`, `EMAIL_HOST_USER=<your Gmail address>`,
+  `EMAIL_HOST_PASSWORD=<the 16-character App Password>`,
+  `DEFAULT_FROM_EMAIL=NEXORA CRM <your Gmail address>`.
+- **Generic SMTP:** use the provider's host/port/TLS settings and a
+  mailbox or API-generated SMTP password the same way.
+
+Behaviour without SMTP in production (`DEBUG=False`): the app still
+starts, but `/password-reset/` returns an honest "email not configured"
+page (503), new registrations are marked unverified and not locked out,
+and no mail is claimed as sent. Setting `EMAIL_BACKEND` to the SMTP
+backend without all three credentials refuses to start (fail-closed).
+Existing users are grandfathered as verified by migration `0005`
+(applies after `0004`); new registrations must verify by email link
+(3-day expiry, resend rate-limited) once SMTP is configured.
