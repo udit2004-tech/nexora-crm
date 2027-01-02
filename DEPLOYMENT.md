@@ -32,7 +32,7 @@ Demo logins after local `seed_demo`: usernames admin/manager/sales/support; pass
 
 ## Docker
 `docker compose up --build` (web + Postgres 16 + Redis). NOTE: the Celery worker service is commented out — no Celery app exists, so `celery -A config worker` will not start. Web runs
-migrations + gunicorn on :8000 and never seeds demo data. Set a strong `SECRET_KEY` in `.env` first (compose refuses to start without it).
+migrations + gunicorn on :8000 and never seeds demo data. Set a strong `SECRET_KEY` and a strong `POSTGRES_PASSWORD` in `.env` first (compose refuses to start without either — generate the password with `openssl rand -hex 32`; never commit a real value).
 
 ## Backups
 Postgres `pg_dump` regularly; `media/` is user uploads (logos, documents) — back it up
